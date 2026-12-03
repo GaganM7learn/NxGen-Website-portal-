@@ -1,0 +1,424 @@
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const ExcelJS = require('exceljs');
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexgen-reg-test-'));
+const testDbPath = path.join(tmpDir, 'test-students.db');
+const testExcelPath = path.join(tmpDir, '1.xlsx');
+
+process.env.NODE_ENV = 'test';
+process.env.ADMIN_EMAIL = 'admin@nexgen.edu';
+process.env.ADMIN_PASSWORD = 'StrongTestPassword!99';
+process.env.SESSION_SECRET = 'test-session-secret-0123456789abcdef';
+process.env.PUBLIC_USER_URL = 'https://nexgen-registration.onrender.com';
+process.env.SQLITE_DB_PATH = testDbPath;
+process.env.EXCEL_EXPORT_PATH = testExcelPath;
+process.env.PORT = '0';
+
+const { createApp } = require('../server');
+const { syncExcelWorkbook } = require('../services/excelService');
+const {
+  VALID_SECTIONS,
+  VALID_BRANCHES,
+  EXCEL_WORKSHEET_NAME,
+  EXCEL_COLUMNS,
+} = require('../config/constants');
+
+class CookieJar {
+  constructor() {
+    this.cookies = new Map();
+  }
+
+  capture(res) {
+    const setCookies =
+      typeof res.headers.getSetCookie === 'function'
+        ? res.headers.getSetCookie()
+        : [];
+    for (const raw of setCookies) {
+      const [pair] = raw.split(';');
+      const eqIdx = pair.indexOf('=');
+      if (eqIdx === -1) continue;
+      const name = pair.slice(0, eqIdx).trim();
+      const val = pair.slice(eqIdx + 1).trim();
+      if (!val || raw.toLowerCase().includes('max-age=0')) {
+        this.cookies.delete(name);
+      } else {
+        this.cookies.set(name, val);
+      }
+    }
+  }
+
+  header() {
+    return Array.from(this.cookies.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ');
+  }
+
+  get(name) {
+    const raw = this.cookies.get(name);
+    return raw ? decodeURIComponent(raw) : '';
+  }
+}
+
+async function runTests() {
+  const app = createApp();
+  await syncExcelWorkbook();
+
+  const server = await new Promise((resolve) => {
+    const srv = app.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const jar = new CookieJar();
+
+  async function apiFetch(route, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    const cookieHeader = jar.header();
+    if (cookieHeader) {
+      headers.Cookie = cookieHeader;
+    }
+    if (options.json !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    const res = await fetch(`${baseUrl}${route}`, {
+      method: options.method || 'GET',
+      headers,
+      body: options.json !== undefined ? JSON.stringify(options.json) : options.body,
+    });
+    jar.capture(res);
+    return res;
+  }
+
+  try {
+    console.log('1. Testing public health and protected route blocking...');
+    const healthRes = await apiFetch('/api/health');
+    assert.strictEqual(healthRes.status, 200);
+
+    for (const protectedPath of [
+      '/api/admin/me',
+      '/api/admin/students',
+      '/api/admin/excel/download',
+      '/api/admin/qr',
+      '/api/admin/qr/download',
+    ]) {
+      const blocked = await apiFetch(protectedPath);
+      assert.strictEqual(
+        blocked.status,
+        401,
+        `Expected 401 for unauthenticated GET ${protectedPath}`
+      );
+    }
+
+    console.log('2. Testing empty & invalid student registration rejections...');
+    const emptyRes = await apiFetch('/api/registrations', {
+      method: 'POST',
+      json: { fullName: '', rollNumber: '', email: '', section: '', branch: '' },
+    });
+    assert.strictEqual(emptyRes.status, 400);
+
+    const badEmailRes = await apiFetch('/api/registrations', {
+      method: 'POST',
+      json: {
+        fullName: 'Aarav Sharma',
+        rollNumber: '53',
+        email: 'not-an-email',
+        section: 'A',
+        branch: 'CSE',
+      },
+    });
+    assert.strictEqual(badEmailRes.status, 400);
+
+    const badSectionRes = await apiFetch('/api/registrations', {
+      method: 'POST',
+      json: {
+        fullName: 'Aarav Sharma',
+        rollNumber: '53',
+        email: 'aarav@example.com',
+        section: 'Z',
+        branch: 'CSE',
+      },
+    });
+    assert.strictEqual(badSectionRes.status, 400);
+
+    const badBranchRes = await apiFetch('/api/registrations', {
+      method: 'POST',
+      json: {
+        fullName: 'Aarav Sharma',
+        rollNumber: '53',
+        email: 'aarav@example.com',
+        section: 'A',
+        branch: 'CIVIL',
+      },
+    });
+    assert.strictEqual(badBranchRes.status, 400);
+
+    console.log('3. Testing student QR pass generation including repeated roll numbers (53, 53)...');
+    assert.deepStrictEqual(VALID_SECTIONS, [
+      'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'OTHER',
+    ]);
+    assert.deepStrictEqual(VALID_BRANCHES, [
+      'CSE', 'CSD+CCE', 'AI/ML', 'ECE', 'ICB', 'MECH',
+    ]);
+
+    const seedStudents = [
+      { fullName: 'Aarav Sharma', rollNumber: '53', email: 'aarav@example.com', section: 'A', branch: 'CSE' },
+      { fullName: 'Diya Patel', rollNumber: '53', email: 'diya@example.com', section: 'B', branch: 'AI/ML' },
+      { fullName: 'Rohan Verma', rollNumber: '22EC305', email: 'rohan@example.com', section: 'J', branch: 'ECE' },
+      { fullName: 'Meera Nair', rollNumber: '22ME410', email: 'meera@example.com', section: 'OTHER', branch: 'MECH' },
+    ];
+
+    const generatedPasses = [];
+    for (const student of seedStudents) {
+      const res = await apiFetch('/api/registrations', {
+        method: 'POST',
+        json: student,
+      });
+      assert.strictEqual(res.status, 201);
+      const body = await res.json();
+      assert.strictEqual(body.status, 'pending');
+      assert.strictEqual(body.title, 'QR Pass Generated!');
+      assert.strictEqual(body.registration.email, student.email);
+      assert.ok(body.qrDataUrl.startsWith('data:image/png;base64,'));
+      assert.ok(body.qrPayload.startsWith('NEXGEN_PASS:v1:'));
+      generatedPasses.push(body);
+    }
+
+    // Also create one pass that the host will decline
+    const declinedSubmit = await apiFetch('/api/registrations', {
+      method: 'POST',
+      json: {
+        fullName: 'Declined Student',
+        rollNumber: '22CS999',
+        email: 'declined@example.com',
+        section: 'C',
+        branch: 'CSE',
+      },
+    });
+    assert.strictEqual(declinedSubmit.status, 201);
+    const declinedPass = await declinedSubmit.json();
+
+    // Verify Excel still has 0 student rows before host acceptance
+    const preAcceptWb = new ExcelJS.Workbook();
+    await preAcceptWb.xlsx.readFile(testExcelPath);
+    assert.strictEqual(preAcceptWb.getWorksheet(EXCEL_WORKSHEET_NAME).actualRowCount, 1);
+
+    console.log('4. Testing CSRF enforcement, wrong admin login, and valid admin login...');
+    const csrfRes = await apiFetch('/api/csrf-token');
+    assert.strictEqual(csrfRes.status, 200);
+    const { csrfToken } = await csrfRes.json();
+    assert.ok(csrfToken);
+
+    const noCsrfLogin = await apiFetch('/api/admin/login', {
+      method: 'POST',
+      json: { email: 'admin@nexgen.edu', password: 'StrongTestPassword!99' },
+    });
+    assert.strictEqual(noCsrfLogin.status, 403);
+
+    const badPassLogin = await apiFetch('/api/admin/login', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrfToken },
+      json: { email: 'admin@nexgen.edu', password: 'WrongPassword!' },
+    });
+    assert.strictEqual(badPassLogin.status, 401);
+
+    const goodLogin = await apiFetch('/api/admin/login', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrfToken },
+      json: { email: 'admin@nexgen.edu', password: 'StrongTestPassword!99' },
+    });
+    assert.strictEqual(goodLogin.status, 200);
+    const loginBody = await goodLogin.json();
+    assert.strictEqual(loginBody.authenticated, true);
+    const postLoginCsrf = loginBody.csrfToken;
+
+    console.log('5. Testing Host QR scan verification, tamper rejection, accept, and decline...');
+    const tamperedQr = await apiFetch('/api/admin/scan/verify', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': postLoginCsrf },
+      json: { qrData: `${generatedPasses[0].qrPayload.slice(0, -4)}0000` },
+    });
+    assert.strictEqual(tamperedQr.status, 400);
+
+    for (const pass of generatedPasses) {
+      const verifyRes = await apiFetch('/api/admin/scan/verify', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': postLoginCsrf },
+        json: { qrData: pass.qrPayload },
+      });
+      assert.strictEqual(verifyRes.status, 200);
+      const verified = await verifyRes.json();
+      assert.strictEqual(verified.status, 'pending');
+      assert.strictEqual(verified.student.rollNumber, pass.registration.rollNumber);
+
+      const acceptRes = await apiFetch('/api/admin/scan/accept', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': postLoginCsrf },
+        json: { passToken: verified.passToken },
+      });
+      assert.strictEqual(acceptRes.status, 201);
+
+      // Student pass status should now report accepted
+      const statusRes = await apiFetch(`/api/registrations/status/${pass.passToken}`);
+      assert.strictEqual(statusRes.status, 200);
+      const statusBody = await statusRes.json();
+      assert.strictEqual(statusBody.status, 'accepted');
+      assert.ok(statusBody.serialNumber >= 1);
+    }
+
+    // Re-accepting an already accepted pass must fail with 409
+    const doubleAccept = await apiFetch('/api/admin/scan/accept', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': postLoginCsrf },
+      json: { passToken: generatedPasses[0].passToken },
+    });
+    assert.strictEqual(doubleAccept.status, 409);
+
+    // Host declines the extra pass
+    const rejectRes = await apiFetch('/api/admin/scan/reject', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': postLoginCsrf },
+      json: { passToken: declinedPass.passToken },
+    });
+    assert.strictEqual(rejectRes.status, 200);
+
+    const declinedStatus = await apiFetch(`/api/registrations/status/${declinedPass.passToken}`);
+    assert.strictEqual((await declinedStatus.json()).status, 'rejected');
+
+    console.log('6. Testing repeated roll number acceptance (adding 53 again after host acceptance)...');
+    const repeatSubmit = await apiFetch('/api/registrations', {
+      method: 'POST',
+      json: {
+        fullName: 'Third Roll 53 Student',
+        rollNumber: '53',
+        email: 'third53@example.com',
+        section: 'C',
+        branch: 'CSE',
+      },
+    });
+    assert.strictEqual(repeatSubmit.status, 201);
+    const repeatPass = await repeatSubmit.json();
+    const acceptRepeat = await apiFetch('/api/admin/scan/accept', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': postLoginCsrf },
+      json: { passToken: repeatPass.passToken },
+    });
+    assert.strictEqual(acceptRepeat.status, 201);
+
+    console.log('7. Verifying 1.xlsx structure, worksheet name, columns, freeze pane, and accepted records...');
+    assert.ok(fs.existsSync(testExcelPath), '1.xlsx must exist after acceptances');
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(testExcelPath);
+    const ws = wb.getWorksheet(EXCEL_WORKSHEET_NAME);
+    assert.ok(ws, `Worksheet "${EXCEL_WORKSHEET_NAME}" must exist`);
+    assert.strictEqual(ws.views[0].state, 'frozen');
+    assert.strictEqual(ws.views[0].ySplit, 1);
+
+    const headers = [];
+    ws.getRow(1).eachCell((cell) => headers.push(cell.value));
+    assert.deepStrictEqual(headers, EXCEL_COLUMNS);
+    assert.strictEqual(ws.getRow(1).getCell(1).font.bold, true);
+    assert.strictEqual(ws.actualRowCount, 6); // 1 header + 5 accepted students (including three 53s, declined excluded)
+    assert.strictEqual(ws.getRow(2).getCell(2).value, 'Aarav Sharma');
+    assert.strictEqual(ws.getRow(2).getCell(4).value, 'aarav@example.com');
+    assert.strictEqual(ws.getRow(6).getCell(3).value, '53');
+
+    console.log('8. Testing dashboard stats, email search, filter, sort, pagination...');
+    const dashRes = await apiFetch('/api/admin/students?search=diya@example.com&branch=AI%2FML');
+    assert.strictEqual(dashRes.status, 200);
+    const dashData = await dashRes.json();
+    assert.deepStrictEqual(dashData.stats, {
+      totalStudents: 5,
+      cseStudents: 2,
+      aimlStudents: 1,
+      otherBranchStudents: 2,
+    });
+    assert.strictEqual(dashData.students.length, 1);
+    assert.strictEqual(dashData.students[0].roll_number, '53');
+    assert.strictEqual(dashData.students[0].email, 'diya@example.com');
+
+    const paginatedRes = await apiFetch('/api/admin/students?page=2&limit=2&sortBy=serial_number&sortOrder=asc');
+    assert.strictEqual(paginatedRes.status, 200);
+    const paginatedData = await paginatedRes.json();
+    assert.strictEqual(paginatedData.pagination.page, 2);
+    assert.strictEqual(paginatedData.pagination.totalPages, 3);
+    assert.strictEqual(paginatedData.students[0].serial_number, 3);
+
+    console.log('9. Testing Excel export/download endpoints...');
+    const dlExcel = await apiFetch('/api/admin/excel/download');
+    assert.strictEqual(dlExcel.status, 200);
+    const dlBuffer = Buffer.from(await dlExcel.arrayBuffer());
+    const dlWb = new ExcelJS.Workbook();
+    await dlWb.xlsx.load(dlBuffer);
+    assert.strictEqual(dlWb.getWorksheet('Student Registrations').actualRowCount, 6);
+
+    console.log('10. Testing Portal QR Code generation, non-localhost default, PNG download, and URL regeneration...');
+    const qrRes = await apiFetch('/api/admin/qr');
+    assert.strictEqual(qrRes.status, 200);
+    const qrData = await qrRes.json();
+    assert.strictEqual(qrData.url, 'https://nexgen-registration.onrender.com');
+    assert.strictEqual(qrData.isLocalhost, false);
+    assert.ok(qrData.dataUrl.startsWith('data:image/png;base64,'));
+
+    const qrPngRes = await apiFetch('/api/admin/qr/download');
+    assert.strictEqual(qrPngRes.status, 200);
+    const pngBytes = Buffer.from(await qrPngRes.arrayBuffer());
+    assert.deepStrictEqual(
+      pngBytes.subarray(0, 8),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    );
+
+    const regenRes = await apiFetch('/api/admin/qr/regenerate', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': postLoginCsrf },
+      json: { url: 'https://portal.nexgen-campus.org/register' },
+    });
+    assert.strictEqual(regenRes.status, 200);
+    const regenBody = await regenRes.json();
+    assert.strictEqual(regenBody.url, 'https://portal.nexgen-campus.org/register');
+    assert.strictEqual(regenBody.isLocalhost, false);
+
+    console.log('11. Testing logout destroys session & rate limiting (429 after 5 failed attempts)...');
+    const logoutRes = await apiFetch('/api/admin/logout', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': postLoginCsrf },
+    });
+    assert.strictEqual(logoutRes.status, 200);
+
+    const afterLogoutMe = await apiFetch('/api/admin/me');
+    assert.strictEqual(afterLogoutMe.status, 401);
+
+    for (let i = 0; i < 4; i += 1) {
+      const attempt = await apiFetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': jar.get('nx_csrf') },
+        json: { email: 'admin@nexgen.edu', password: 'WrongPassword!' },
+      });
+      assert.strictEqual(attempt.status, 401);
+    }
+    const rateLimited = await apiFetch('/api/admin/login', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': jar.get('nx_csrf') },
+      json: { email: 'admin@nexgen.edu', password: 'WrongPassword!' },
+    });
+    assert.strictEqual(rateLimited.status, 429);
+
+    console.log('ALL BACKEND INTEGRATION TESTS PASSED!');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    try {
+      const { getDb } = require('../database/database');
+      getDb().close();
+    } catch (_) {
+      // ignore
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+runTests().catch((err) => {
+  console.error('INTEGRATION TEST FAILED:', err);
+  process.exit(1);
+});

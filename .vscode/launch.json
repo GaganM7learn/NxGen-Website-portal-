@@ -1,0 +1,28 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "chrome",
+            "request": "launch",
+            "name": "Launch Nexgen Portal in Chrome (Dev)",
+            "url": "http://localhost:5173",
+            "webRoot": "${workspaceFolder}/frontend/src",
+            "preLaunchTask": "Start Nexgen Dev Servers"
+        },
+        {
+            "type": "chrome",
+            "request": "launch",
+            "name": "Launch Nexgen Admin in Chrome (Dev)",
+            "url": "http://localhost:5173/admin",
+            "webRoot": "${workspaceFolder}/frontend/src",
+            "preLaunchTask": "Start Nexgen Dev Servers"
+        },
+        {
+            "type": "chrome",
+            "request": "launch",
+            "name": "Launch Nexgen Production Build in Chrome",
+            "url": "http://localhost:5000",
+            "webRoot": "${workspaceFolder}/frontend/src"
+        }
+    ]
+}
