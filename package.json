@@ -2,18 +2,29 @@
   "name": "cyber-emerald-student-registration-system",
   "version": "1.0.0",
   "private": true,
-  "description": "Nexgen Cyber-Emerald Student Registration System with User Portal, Hidden-Star Admin Portal, SQLite, ExcelJS (1.xlsx), and QR Code generation.",
+  "description": "Nxgen Cyber-Emerald Student Registration System with User Portal, Hidden-Star Admin Portal, SQLite, ExcelJS (1.xlsx), and QR Code generation.",
   "engines": {
-    "node": ">=22.0.0"
+    "node": "22.x"
   },
   "scripts": {
-    "install:all": "npm install --prefix backend && npm install --prefix frontend",
+    "install:all": "npm install && npm install --prefix backend && npm install --prefix frontend",
     "dev:backend": "npm run dev --prefix backend",
     "dev:frontend": "npm run dev --prefix frontend",
     "dev": "concurrently -n API,WEB -c emerald,lime \"npm run dev --prefix backend\" \"npm run dev --prefix frontend\"",
     "build": "npm run build --prefix frontend",
     "start": "npm start --prefix backend",
     "test": "node backend/tests/integrationTest.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.2",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "exceljs": "^4.4.0",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.1.0",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

@@ -231,13 +231,14 @@ Because SQLite (`students.db`) and `exports/1.xlsx` need persistent disk storage
 
 ### Option B: Quick All-in-One Vercel Deployment (`vercel.json` + `api/index.js`)
 A root `vercel.json` and serverless entry `api/index.js` are also included so importing the repository directly into Vercel works immediately:
-1. Import the repository into **Vercel** with **Root Directory** left as `.` (project root) and **Node.js Version** set to `22.x`.
-2. Add Environment Variables in Vercel Project Settings:
+1. Import the repository into **Vercel** with **Root Directory** left **empty** (`.`, project root — do **not** set it to `backend`) and **Node.js Version** set to `22.x`.
+2. Leave **Build Command**, **Output Directory**, and **Install Command** overrides blank (Vercel automatically uses `vercel.json`).
+3. Add Environment Variables in Vercel Project Settings:
    - `ADMIN_EMAIL`
    - `ADMIN_PASSWORD` (or `ADMIN_PASSWORD_HASH`)
    - `SESSION_SECRET`
    - `PUBLIC_USER_URL=https://your-vercel-app.vercel.app`
-3. Deploy. *(Note: Vercel Serverless functions use ephemeral `/tmp` storage that resets on cold starts/redeploys—use Option A when you need permanent SQLite & `1.xlsx` persistence.)*
+4. Deploy. *(Note: Vercel Serverless functions use ephemeral `/tmp` storage that resets on cold starts/redeploys—use Option A when you need permanent SQLite & `1.xlsx` persistence.)*
 
 ---
 
