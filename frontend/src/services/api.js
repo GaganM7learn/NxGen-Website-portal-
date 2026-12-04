@@ -60,6 +60,11 @@ export async function ensureCsrfToken(forceRefresh = false) {
     }
     const token = data?.csrfToken || '';
     if (!token) {
+      if (rawText.trim().startsWith('<')) {
+        throw new Error(
+          'Security token endpoint returned HTML instead of API JSON. Ensure Vercel Root Directory is empty (repo root) and redeploy.'
+        );
+      }
       throw new Error('Security token missing from server response.');
     }
     cachedCsrfToken = token;

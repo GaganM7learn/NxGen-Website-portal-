@@ -782,62 +782,48 @@ async function runTests() {
     assert.strictEqual(pgCheck.poolOpts.options, 'project=ep-cool');
     assert.strictEqual(pgCheck.badSql, false);
 
-    console.log('14. Verifying vercel.json routing guard and api/[...all].js catch-all URL handling...');
+    console.log('14. Verifying vercel.json rewrite order, /api isolation, and api/index.js POST/GET handling...');
     const vercelCfg = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '..', '..', 'vercel.json'), 'utf8')
     );
-    assert.strictEqual(
-      vercelCfg.rewrites.some((r) => r.source === '/(.*)'),
-      false,
-      'vercel.json must not rewrite all paths including /api to /index.html'
-    );
-    assert.ok(
-      vercelCfg.rewrites.some((r) => String(r.source).includes('?!api')),
-      'vercel.json SPA rewrite must exclude /api'
-    );
-    assert.ok(fs.existsSync(path.resolve(__dirname, '..', '..', 'api', '[...all].js')));
+    assert.strictEqual(vercelCfg.rewrites.length, 2);
+    assert.deepStrictEqual(vercelCfg.rewrites[0], {
+      source: '/api/(.*)',
+      destination: '/api/index.js',
+    });
+    assert.deepStrictEqual(vercelCfg.rewrites[1], {
+      source: '/((?!api/).*)',
+      destination: '/index.html',
+    });
+    assert.ok(fs.existsSync(path.resolve(__dirname, '..', '..', 'api', 'index.js')));
 
-    const catchAllCheck = invokeServerless(`
+    const apiIndexCheck = invokeServerless(`
       const http = require('http');
-      const catchAll = require('./api/[...all]');
+      const handler = require('./api/index');
       (async () => {
-        const srv = http.createServer((req, res) => {
-          if (req.url.startsWith('/_stripped')) {
-            req.query = { all: ['registrations'] };
-            req.url = '/_stripped';
-          }
-          return catchAll(req, res);
-        });
+        const srv = http.createServer((req, res) => handler(req, res));
         await new Promise((r) => srv.listen(0, '127.0.0.1', r));
         const p = srv.address().port;
-        const rDirect = await fetch('http://127.0.0.1:' + p + '/api/registrations', {
+        const rPost = await fetch('http://127.0.0.1:' + p + '/api/registrations', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            fullName: 'CatchAll User',
-            rollNumber: 'CA-1',
-            email: 'ca1@example.com',
+            fullName: 'Vercel Rewrite User',
+            rollNumber: 'VR-1',
+            email: 'vr1@example.com',
             section: 'A',
             branch: 'CSE',
           }),
         });
-        const rReconstructed = await fetch('http://127.0.0.1:' + p + '/_stripped', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fullName: 'CatchAll Reconstructed',
-            rollNumber: 'CA-2',
-            email: 'ca2@example.com',
-            section: 'B',
-            branch: 'AI/ML',
-          }),
-        });
+        const rCsrf = await fetch('http://127.0.0.1:' + p + '/api/csrf-token');
+        const csrfJson = await rCsrf.json();
         srv.close();
-        console.log(JSON.stringify({ directStatus: rDirect.status, reconstructedStatus: rReconstructed.status }));
+        console.log(JSON.stringify({ postStatus: rPost.status, csrfStatus: rCsrf.status, hasCsrf: Boolean(csrfJson.csrfToken) }));
       })();
     `);
-    assert.strictEqual(catchAllCheck.directStatus, 201);
-    assert.strictEqual(catchAllCheck.reconstructedStatus, 201);
+    assert.strictEqual(apiIndexCheck.postStatus, 201);
+    assert.strictEqual(apiIndexCheck.csrfStatus, 200);
+    assert.strictEqual(apiIndexCheck.hasCsrf, true);
 
     console.log('ALL BACKEND INTEGRATION TESTS PASSED!');
   } finally {
