@@ -704,6 +704,84 @@ async function runTests() {
     assert.strictEqual(s3.validStatus, 200);
     assert.strictEqual(s3.expiredStatus, 401);
 
+    console.log('13. Testing lazy node:sqlite loading, Postgres SSL/init SQL safety, & serverless JSON error recovery...');
+    const pgCheck = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          '-e',
+          `
+          const assert = require('assert');
+          const http = require('http');
+          const path = require('path');
+          const pg = require(require.resolve('pg', { paths: [path.resolve('backend', 'database')] }));
+          const calls = [];
+          let shouldFail = true;
+          pg.Pool = class FakePool {
+            constructor(opts) { calls.push({ type: 'pool', opts }); this.opts = opts; }
+            async connect() {
+              if (shouldFail) { const e = new Error('connect ECONNREFUSED'); e.code = 'ECONNREFUSED'; throw e; }
+              return {
+                async query(sql, params) {
+                  calls.push({ type: 'query', sql: String(sql).trim().slice(0, 60), hasBadSyntax: String(sql).includes('ON CONFLICT ((LOWER') });
+                  if (String(sql).includes("runtime_signing_secret'") && String(sql).startsWith('SELECT')) return { rows: [{ value: 'persisted-pg-secret-hex-value' }] };
+                  return { rows: [] };
+                },
+                release() {}
+              };
+            }
+            async query(sql) {
+              calls.push({ type: 'poolQuery', sql: String(sql).trim().slice(0, 40) });
+              return { rows: [] };
+            }
+            async end() {}
+          };
+          const handler = require('./api/index');
+          const loadedSqlite = process.moduleLoadList.some((m) => m.includes('sqlite'));
+          (async () => {
+            const srv = http.createServer((req, res) => handler(req, res));
+            await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+            const p = srv.address().port;
+            const rFail = await fetch('http://127.0.0.1:' + p + '/api/csrf-token');
+            const failBody = await rFail.json();
+            shouldFail = false;
+            const rOk = await fetch('http://127.0.0.1:' + p + '/api/csrf-token');
+            const okBody = await rOk.json();
+            srv.close();
+            console.log(JSON.stringify({
+              loadedSqlite,
+              failStatus: rFail.status,
+              failCode: failBody.code,
+              okStatus: rOk.status,
+              hasCsrf: Boolean(okBody.csrfToken),
+              poolOpts: calls.find((c) => c.type === 'pool')?.opts,
+              badSql: calls.some((c) => c.hasBadSyntax),
+            }));
+          })();
+          `,
+        ],
+        {
+          cwd: path.resolve(__dirname, '..', '..'),
+          env: {
+            ...process.env,
+            VERCEL: '1',
+            POSTGRES_URL: 'postgresql://user:pass@ep-cool.neon.tech/neondb?sslmode=require&options=project%3Dep-cool',
+            SESSION_SECRET: '',
+          },
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }
+      ).trim()
+    );
+    assert.strictEqual(pgCheck.loadedSqlite, false, 'node:sqlite must not be loaded when POSTGRES_URL is used');
+    assert.strictEqual(pgCheck.failStatus, 500);
+    assert.strictEqual(pgCheck.failCode, 'SERVER_INIT_ERROR');
+    assert.strictEqual(pgCheck.okStatus, 200, 'Serverless handler must recover cleanly once DB comes online');
+    assert.strictEqual(pgCheck.hasCsrf, true);
+    assert.strictEqual(pgCheck.poolOpts.ssl.rejectUnauthorized, false);
+    assert.strictEqual(pgCheck.poolOpts.options, 'project=ep-cool');
+    assert.strictEqual(pgCheck.badSql, false);
+
     console.log('ALL BACKEND INTEGRATION TESTS PASSED!');
   } finally {
     await new Promise((resolve) => server.close(resolve));

@@ -11,6 +11,28 @@ export function clearCachedCsrfToken() {
   cachedCsrfToken = '';
 }
 
+function formatNonJsonHttpError(status, rawText, fallback) {
+  const trimmed = typeof rawText === 'string' ? rawText.trim() : '';
+  if (trimmed && !trimmed.startsWith('<') && trimmed.length <= 220) {
+    return `${trimmed} (HTTP ${status})`;
+  }
+  return status >= 500
+    ? `${fallback} (HTTP ${status} — check Vercel backend logs and database settings.)`
+    : `${fallback} (HTTP ${status})`;
+}
+
+async function parseResponseBody(response) {
+  const rawText = await response.text();
+  if (!rawText) {
+    return { data: null, rawText: '' };
+  }
+  try {
+    return { data: JSON.parse(rawText), rawText };
+  } catch (_) {
+    return { data: null, rawText };
+  }
+}
+
 export async function ensureCsrfToken(forceRefresh = false) {
   if (!forceRefresh && cachedCsrfToken) {
     return cachedCsrfToken;
@@ -26,10 +48,13 @@ export async function ensureCsrfToken(forceRefresh = false) {
       credentials: 'include',
       cache: 'no-store',
     });
+    const { data, rawText } = await parseResponseBody(res);
     if (!res.ok) {
-      throw new Error('Failed to initialize security token.');
+      throw new Error(
+        data?.error ||
+          formatNonJsonHttpError(res.status, rawText, 'Failed to initialize security token')
+      );
     }
-    const data = await res.json();
     const token = data?.csrfToken || '';
     if (!token) {
       throw new Error('Security token missing from server response.');
@@ -92,15 +117,10 @@ async function request(path, options = {}) {
 
   if (responseType === 'blob') {
     if (!response.ok) {
-      let msg = 'Download failed.';
-      let code = '';
-      try {
-        const errJson = await response.json();
-        msg = errJson.error || msg;
-        code = errJson.code || '';
-      } catch (_) {
-        // ignore parse failure
-      }
+      const { data: errJson, rawText } = await parseResponseBody(response);
+      const msg =
+        errJson?.error || formatNonJsonHttpError(response.status, rawText, 'Download failed');
+      const code = errJson?.code || '';
       if (csrf && !_csrfRetried && isCsrfRejection(response.status, code, msg)) {
         cachedCsrfToken = '';
         await ensureCsrfToken(true);
@@ -113,12 +133,7 @@ async function request(path, options = {}) {
     return response;
   }
 
-  let data = null;
-  try {
-    data = await response.json();
-  } catch (_) {
-    data = null;
-  }
+  const { data, rawText } = await parseResponseBody(response);
 
   if (!response.ok) {
     if (csrf && !_csrfRetried && isCsrfRejection(response.status, data?.code, data?.error)) {
@@ -126,7 +141,9 @@ async function request(path, options = {}) {
       await ensureCsrfToken(true);
       return request(path, { ...options, forceCsrfRefresh: false, _csrfRetried: true });
     }
-    const err = new Error(data?.error || 'Request failed.');
+    const err = new Error(
+      data?.error || formatNonJsonHttpError(response.status, rawText, 'Server request failed')
+    );
     err.status = response.status;
     err.code = data?.code || null;
     err.errors = data?.errors || null;

@@ -1,11 +1,35 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { DatabaseSync } = require('node:sqlite');
 const { Pool } = require('pg');
+let parsePgConnectionString = null;
+try {
+  const pgDir = path.dirname(require.resolve('pg'));
+  ({ parse: parsePgConnectionString } = require(require.resolve('pg-connection-string', {
+    paths: [pgDir, __dirname, path.resolve(__dirname, '..', '..')],
+  })));
+} catch (_) {
+  parsePgConnectionString = null;
+}
 const bcrypt = require('bcryptjs');
 const config = require('../config/env');
 const { DEFAULT_HOSTS } = require('../config/hosts');
+
+let DatabaseSyncClass = null;
+function getDatabaseSyncClass() {
+  if (!DatabaseSyncClass) {
+    try {
+      ({ DatabaseSync: DatabaseSyncClass } = require('node:sqlite'));
+    } catch (err) {
+      const wrapped = new Error(
+        `Built-in node:sqlite is unavailable in this Node runtime (${process.version}). Set POSTGRES_URL / DATABASE_URL for serverless PostgreSQL storage.`
+      );
+      wrapped.cause = err;
+      throw wrapped;
+    }
+  }
+  return DatabaseSyncClass;
+}
 
 let sqliteDb = null;
 let pgPool = null;
@@ -70,6 +94,7 @@ function initSqlite(dbPath = config.sqliteDbPath) {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   }
 
+  const DatabaseSync = getDatabaseSyncClass();
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA synchronous = NORMAL;');
@@ -288,100 +313,145 @@ function syncSqlitePublicUrl() {
 // =====================================================================
 // PostgreSQL Initialization & Synchronization (Shared Online Storage)
 // =====================================================================
-async function initPostgres() {
-  if (pgPool) return pgPool;
-
+function buildPostgresPoolConfig(connectionString) {
   const isLocalPg =
-    config.postgresUrl.includes('localhost') ||
-    config.postgresUrl.includes('127.0.0.1');
-
-  const pool = new Pool({
-    connectionString: config.postgresUrl,
+    connectionString.includes('localhost') ||
+    connectionString.includes('127.0.0.1');
+  const ssl = isLocalPg ? false : { rejectUnauthorized: false };
+  try {
+    const parsed = parsePgConnectionString
+      ? parsePgConnectionString(connectionString)
+      : null;
+    if (parsed && parsed.host) {
+      const poolConfig = {
+        ...parsed,
+        max: 15,
+        idleTimeoutMillis: 20000,
+        connectionTimeoutMillis: 10000,
+        ssl,
+      };
+      if (parsed.port) {
+        poolConfig.port = Number.parseInt(parsed.port, 10);
+      }
+      return poolConfig;
+    }
+  } catch (_) {
+    // fallback to raw connectionString
+  }
+  return {
+    connectionString,
     max: 15,
     idleTimeoutMillis: 20000,
     connectionTimeoutMillis: 10000,
-    ssl: isLocalPg ? false : { rejectUnauthorized: false },
-  });
-
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS students (
-      id SERIAL PRIMARY KEY,
-      full_name TEXT NOT NULL,
-      roll_number TEXT NOT NULL,
-      email TEXT NOT NULL DEFAULT '',
-      section TEXT NOT NULL,
-      branch TEXT NOT NULL,
-      accepted_by TEXT NOT NULL DEFAULT '',
-      registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    CREATE INDEX IF NOT EXISTS idx_pg_students_roll ON students ((LOWER(roll_number)));
-    CREATE INDEX IF NOT EXISTS idx_pg_students_branch ON students (branch);
-    CREATE INDEX IF NOT EXISTS idx_pg_students_section ON students (section);
-    CREATE INDEX IF NOT EXISTS idx_pg_students_registered_at ON students (registered_at);
-
-    CREATE TABLE IF NOT EXISTS admins (
-      id SERIAL PRIMARY KEY,
-      email TEXT NOT NULL,
-      password_hash TEXT NOT NULL,
-      env_fingerprint TEXT NOT NULL,
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_pg_admins_email_lower ON admins ((LOWER(email)));
-
-    CREATE TABLE IF NOT EXISTS sessions (
-      token_hash TEXT PRIMARY KEY,
-      admin_id INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
-      email TEXT NOT NULL,
-      csrf_secret TEXT NOT NULL,
-      ip_address TEXT,
-      user_agent TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      expires_at BIGINT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_pg_sessions_expires_at ON sessions (expires_at);
-
-    CREATE TABLE IF NOT EXISTS settings (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL,
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS pending_registrations (
-      id SERIAL PRIMARY KEY,
-      pass_token TEXT NOT NULL UNIQUE,
-      full_name TEXT NOT NULL,
-      roll_number TEXT NOT NULL,
-      email TEXT NOT NULL DEFAULT '',
-      section TEXT NOT NULL,
-      branch TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
-      accepted_student_id INTEGER,
-      accepted_by TEXT NOT NULL DEFAULT '',
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      expires_at BIGINT NOT NULL,
-      resolved_at TIMESTAMPTZ
-    );
-    CREATE INDEX IF NOT EXISTS idx_pg_pending_status ON pending_registrations (status);
-  `);
-
-  pgPool = pool;
-  await syncPostgresRuntimeSecret();
-  await syncPostgresAdmins();
-  await syncPostgresPublicUrl();
-  await pool.query('DELETE FROM sessions WHERE expires_at <= $1', [Date.now()]);
-  return pgPool;
+    ssl,
+  };
 }
 
-async function syncPostgresRuntimeSecret() {
+async function initPostgres() {
+  if (pgPool) return pgPool;
+
+  const pool = new Pool(buildPostgresPoolConfig(config.postgresUrl));
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(78451234)');
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS students (
+        id SERIAL PRIMARY KEY,
+        full_name TEXT NOT NULL,
+        roll_number TEXT NOT NULL,
+        email TEXT NOT NULL DEFAULT '',
+        section TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        accepted_by TEXT NOT NULL DEFAULT '',
+        registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      ALTER TABLE students ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
+      ALTER TABLE students ADD COLUMN IF NOT EXISTS accepted_by TEXT NOT NULL DEFAULT '';
+      ALTER TABLE students DROP CONSTRAINT IF EXISTS students_roll_number_key;
+      CREATE INDEX IF NOT EXISTS idx_pg_students_roll ON students ((LOWER(roll_number)));
+      CREATE INDEX IF NOT EXISTS idx_pg_students_branch ON students (branch);
+      CREATE INDEX IF NOT EXISTS idx_pg_students_section ON students (section);
+      CREATE INDEX IF NOT EXISTS idx_pg_students_registered_at ON students (registered_at);
+
+      CREATE TABLE IF NOT EXISTS admins (
+        id SERIAL PRIMARY KEY,
+        email TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        env_fingerprint TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_pg_admins_email_lower ON admins ((LOWER(email)));
+
+      CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        admin_id INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        csrf_secret TEXT NOT NULL,
+        ip_address TEXT,
+        user_agent TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        expires_at BIGINT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_pg_sessions_expires_at ON sessions (expires_at);
+
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS pending_registrations (
+        id SERIAL PRIMARY KEY,
+        pass_token TEXT NOT NULL UNIQUE,
+        full_name TEXT NOT NULL,
+        roll_number TEXT NOT NULL,
+        email TEXT NOT NULL DEFAULT '',
+        section TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        accepted_student_id INTEGER,
+        accepted_by TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        expires_at BIGINT NOT NULL,
+        resolved_at TIMESTAMPTZ
+      );
+      ALTER TABLE pending_registrations ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
+      ALTER TABLE pending_registrations ADD COLUMN IF NOT EXISTS accepted_by TEXT NOT NULL DEFAULT '';
+      CREATE INDEX IF NOT EXISTS idx_pg_pending_status ON pending_registrations (status);
+    `);
+
+    await syncPostgresRuntimeSecret(client);
+    await syncPostgresAdmins(client);
+    await syncPostgresPublicUrl(client);
+    await client.query('DELETE FROM sessions WHERE expires_at <= $1', [Date.now()]);
+
+    await client.query('COMMIT');
+    pgPool = pool;
+    return pgPool;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+    if (!pgPool) {
+      await pool.end().catch(() => {});
+    }
+  }
+}
+
+async function syncPostgresRuntimeSecret(queryable = pgPool) {
   if (config.hasExplicitSessionSecret) return;
   const candidate = crypto.randomBytes(32).toString('hex');
-  await pgPool.query(
+  await queryable.query(
     `INSERT INTO settings (key, value, updated_at)
      VALUES ('runtime_signing_secret', $1, NOW())
      ON CONFLICT (key) DO NOTHING`,
     [candidate]
   );
-  const res = await pgPool.query(
+  const res = await queryable.query(
     "SELECT value FROM settings WHERE key = 'runtime_signing_secret'"
   );
   if (res.rows[0]?.value) {
@@ -389,11 +459,11 @@ async function syncPostgresRuntimeSecret() {
   }
 }
 
-async function syncPostgresAdmins() {
+async function syncPostgresAdmins(queryable = pgPool) {
   const accounts = buildConfiguredAdminAccounts();
   if (accounts.length === 0) return;
 
-  const existingRows = await pgPool.query(
+  const existingRows = await queryable.query(
     'SELECT id, LOWER(email) AS email_lower, env_fingerprint FROM admins'
   );
   const existingMap = new Map(
@@ -411,25 +481,25 @@ async function syncPostgresAdmins() {
 
     const hash = acc.passwordHash || bcrypt.hashSync(acc.passwordPlain, 12);
     if (existing) {
-      await pgPool.query(
+      await queryable.query(
         'UPDATE admins SET email = $1, password_hash = $2, env_fingerprint = $3, updated_at = NOW() WHERE id = $4',
         [acc.email, hash, fingerprint, existing.id]
       );
-      await pgPool.query('DELETE FROM sessions WHERE admin_id = $1', [existing.id]);
+      await queryable.query('DELETE FROM sessions WHERE admin_id = $1', [existing.id]);
     } else {
-      await pgPool.query(
+      await queryable.query(
         `INSERT INTO admins (email, password_hash, env_fingerprint)
          VALUES ($1, $2, $3)
-         ON CONFLICT ((LOWER(email))) DO NOTHING`,
+         ON CONFLICT DO NOTHING`,
         [acc.email, hash, fingerprint]
       );
     }
   }
 }
 
-async function syncPostgresPublicUrl() {
+async function syncPostgresPublicUrl(queryable = pgPool) {
   const envUrl = config.publicUserUrl;
-  const rows = await pgPool.query(
+  const rows = await queryable.query(
     "SELECT key, value FROM settings WHERE key IN ('public_user_url', 'last_env_public_url')"
   );
   const map = new Map(rows.rows.map((r) => [r.key, r.value]));
@@ -439,8 +509,8 @@ async function syncPostgresPublicUrl() {
       VALUES ($1, $2, NOW())
       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
     `;
-    await pgPool.query(upsertSql, ['public_user_url', envUrl]);
-    await pgPool.query(upsertSql, ['last_env_public_url', envUrl]);
+    await queryable.query(upsertSql, ['public_user_url', envUrl]);
+    await queryable.query(upsertSql, ['last_env_public_url', envUrl]);
   }
 }
 
