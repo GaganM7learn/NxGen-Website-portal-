@@ -40,10 +40,15 @@ function isOriginAllowed(origin, req) {
 }
 
 function createApp() {
+  if (config.hasIncompleteSupabaseConfig) {
+    console.warn(
+      '[Supabase Config Warning] SUPABASE_URL is set without SUPABASE_SERVICE_ROLE_KEY. Falling back until SUPABASE_SERVICE_ROLE_KEY is configured.'
+    );
+  }
   if (config.isVercel) {
-    if (!config.postgresUrl) {
+    if (!config.postgresUrl && !config.isSupabaseConfigured) {
       console.warn(
-        '[Vercel Config Warning] POSTGRES_URL / DATABASE_URL is not set. Admin sessions and student records will not persist across serverless instances.'
+        '[Vercel Config Warning] Neither POSTGRES_URL / DATABASE_URL nor SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY is configured. Admin sessions and student records will not persist across serverless instances.'
       );
     }
     if (!config.hasExplicitSessionSecret) {

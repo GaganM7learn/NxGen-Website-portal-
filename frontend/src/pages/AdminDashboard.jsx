@@ -321,7 +321,7 @@ export default function AdminDashboard({ admin, onSessionInvalid, onLogoutSucces
                 <>
                   <FileCheck2 className="h-4 w-4 shrink-0 text-[#10b981]" />
                   <span>
-                    {excelSync.storageMode === 'postgres'
+                    {excelSync.storageMode === 'postgres' || excelSync.storageMode === 'supabase'
                       ? 'Online Unified Storage • '
                       : ''}
                     <strong className="font-mono-code text-[#f0fdf4]">1.xlsx</strong> synced (

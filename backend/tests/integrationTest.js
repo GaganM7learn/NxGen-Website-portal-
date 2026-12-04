@@ -1,9 +1,12 @@
 const assert = require('assert');
-const { execFileSync } = require('child_process');
+const { execFileSync, execFile } = require('child_process');
+const { promisify } = require('util');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const fflate = require('fflate');
+
+const execFileAsync = promisify(execFile);
 
 function parseXlsxFromBuffer(buf) {
   const files = fflate.unzipSync(new Uint8Array(buf));
@@ -824,6 +827,301 @@ async function runTests() {
     assert.strictEqual(apiIndexCheck.postStatus, 201);
     assert.strictEqual(apiIndexCheck.csrfStatus, 200);
     assert.strictEqual(apiIndexCheck.hasCsrf, true);
+
+    console.log('15. Testing full Supabase REST API (/rest/v1/) flow, auth, RPC accept, students table & Excel export...');
+    const httpMod = require('http');
+    const sbStore = {
+      settings: new Map(),
+      admins: [],
+      sessions: [],
+      pending_registrations: [],
+      students: [],
+      nextAdminId: 1,
+      nextPendingId: 1,
+      nextStudentId: 1,
+    };
+    const supabaseMockSrv = httpMod.createServer(async (req, res) => {
+      if (
+        req.headers.apikey !== 'test-supabase-service-role-key' ||
+        req.headers.authorization !== 'Bearer test-supabase-service-role-key'
+      ) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ message: 'Invalid API key' }));
+      }
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      const body = rawBody ? JSON.parse(rawBody) : null;
+      const u = new URL(req.url, 'http://127.0.0.1');
+      const rel = u.pathname.replace(/^\/rest\/v1/, '');
+      const prefer = String(req.headers.prefer || '');
+
+      const sendJson = (code, data, extraHeaders = {}) => {
+        res.writeHead(code, { 'Content-Type': 'application/json', ...extraHeaders });
+        return res.end(req.method === 'HEAD' ? undefined : JSON.stringify(data));
+      };
+
+      if (rel === '/settings') {
+        if (req.method === 'GET') {
+          const keyEq = u.searchParams.get('key');
+          let rows = Array.from(sbStore.settings.entries()).map(([key, value]) => ({ key, value }));
+          if (keyEq && keyEq.startsWith('eq.')) rows = rows.filter((r) => r.key === keyEq.slice(3));
+          if (keyEq && keyEq.startsWith('in.(')) {
+            const keys = keyEq.slice(4, -1).split(',');
+            rows = rows.filter((r) => keys.includes(r.key));
+          }
+          return sendJson(200, rows);
+        }
+        if (req.method === 'POST') {
+          const items = Array.isArray(body) ? body : [body];
+          for (const item of items) {
+            const exists = sbStore.settings.has(item.key);
+            if (!exists || prefer.includes('resolution=merge-duplicates')) {
+              sbStore.settings.set(item.key, item.value);
+            }
+          }
+          return sendJson(201, []);
+        }
+      }
+
+      if (rel === '/admins') {
+        if (req.method === 'GET') {
+          const emailEq = u.searchParams.get('email');
+          let rows = sbStore.admins;
+          if (emailEq && emailEq.startsWith('eq.')) {
+            rows = rows.filter((r) => r.email.toLowerCase() === emailEq.slice(3).toLowerCase());
+          }
+          return sendJson(200, rows);
+        }
+        if (req.method === 'POST') {
+          const items = Array.isArray(body) ? body : [body];
+          for (const item of items) {
+            if (!sbStore.admins.some((a) => a.email.toLowerCase() === item.email.toLowerCase())) {
+              sbStore.admins.push({ id: sbStore.nextAdminId++, ...item });
+            }
+          }
+          return sendJson(201, []);
+        }
+      }
+
+      if (rel === '/sessions') {
+        if (req.method === 'GET') {
+          const th = (u.searchParams.get('token_hash') || '').replace(/^eq\./, '');
+          const exp = Number((u.searchParams.get('expires_at') || 'gt.0').replace(/^gt\./, ''));
+          return sendJson(
+            200,
+            sbStore.sessions.filter((s) => s.token_hash === th && s.expires_at > exp)
+          );
+        }
+        if (req.method === 'POST') {
+          sbStore.sessions.push({ ...body });
+          return sendJson(201, []);
+        }
+        if (req.method === 'DELETE') {
+          const th = u.searchParams.get('token_hash');
+          const exp = u.searchParams.get('expires_at');
+          if (th?.startsWith('eq.')) {
+            sbStore.sessions = sbStore.sessions.filter((s) => s.token_hash !== th.slice(3));
+          } else if (exp?.startsWith('lte.')) {
+            const cut = Number(exp.slice(4));
+            sbStore.sessions = sbStore.sessions.filter((s) => s.expires_at > cut);
+          }
+          return sendJson(200, []);
+        }
+      }
+
+      if (rel === '/pending_registrations') {
+        if (req.method === 'HEAD' || (req.method === 'GET' && prefer.includes('count=exact'))) {
+          const exp = Number((u.searchParams.get('expires_at') || 'gt.0').replace(/^gt\./, ''));
+          const count = sbStore.pending_registrations.filter(
+            (p) => p.status === 'pending' && p.expires_at > exp
+          ).length;
+          return sendJson(200, [], { 'Content-Range': `0-0/${count}` });
+        }
+        if (req.method === 'GET') {
+          const pt = (u.searchParams.get('pass_token') || '').replace(/^eq\./, '');
+          return sendJson(200, sbStore.pending_registrations.filter((p) => p.pass_token === pt));
+        }
+        if (req.method === 'POST') {
+          const rec = { id: sbStore.nextPendingId++, accepted_student_id: null, accepted_by: '', resolved_at: null, ...body };
+          sbStore.pending_registrations.push(rec);
+          return sendJson(201, [rec]);
+        }
+        if (req.method === 'DELETE') {
+          return sendJson(200, []);
+        }
+      }
+
+      if (rel === '/rpc/accept_pending_registration' && req.method === 'POST') {
+        const p = sbStore.pending_registrations.find((r) => r.pass_token === body.p_pass_token);
+        if (!p) return sendJson(200, { ok: false, status: 404, error: 'Student QR pass not found.' });
+        if (p.status === 'accepted') {
+          return sendJson(200, { ok: false, status: 409, error: `This student QR pass has already been accepted and saved by ${p.accepted_by}.` });
+        }
+        const stu = {
+          id: sbStore.nextStudentId++,
+          full_name: p.full_name,
+          roll_number: p.roll_number,
+          email: p.email,
+          section: p.section,
+          branch: p.branch,
+          accepted_by: body.p_host_email,
+          registered_at: new Date().toISOString(),
+        };
+        sbStore.students.push(stu);
+        p.status = 'accepted';
+        p.accepted_student_id = stu.id;
+        p.accepted_by = body.p_host_email;
+        return sendJson(200, { ok: true, student: { serial_number: sbStore.students.length, ...stu } });
+      }
+
+      if (rel === '/students') {
+        if (req.method === 'HEAD') {
+          const br = u.searchParams.get('branch');
+          const rows = br?.startsWith('eq.')
+            ? sbStore.students.filter((s) => s.branch === br.slice(3))
+            : sbStore.students;
+          return sendJson(200, [], { 'Content-Range': `0-0/${rows.length}` });
+        }
+        return sendJson(200, sbStore.students);
+      }
+
+      if (rel === '/students_numbered') {
+        const idEq = u.searchParams.get('id');
+        let rows = sbStore.students.map((s, idx) => ({ serial_number: idx + 1, ...s }));
+        if (idEq?.startsWith('eq.')) rows = rows.filter((r) => r.id === Number(idEq.slice(3)));
+        const orParam = u.searchParams.get('or');
+        if (orParam) {
+          const m = orParam.match(/ilike\.\*([^*]+)\*/);
+          if (m) {
+            const q = m[1].toLowerCase();
+            rows = rows.filter(
+              (r) =>
+                r.full_name.toLowerCase().includes(q) ||
+                r.roll_number.toLowerCase().includes(q) ||
+                r.email.toLowerCase().includes(q)
+            );
+          }
+        }
+        return sendJson(200, rows, { 'Content-Range': `0-${Math.max(0, rows.length - 1)}/${rows.length}` });
+      }
+
+      return sendJson(404, { error: `Unhandled mock route: ${rel}` });
+    });
+    await new Promise((r) => supabaseMockSrv.listen(0, '127.0.0.1', r));
+    try {
+      const sbPort = supabaseMockSrv.address().port;
+      const { stdout: sbOut } = await execFileAsync(
+        process.execPath,
+        [
+          '-e',
+          `
+          const assert = require('assert');
+          const http = require('http');
+          const handler = require('./api/index');
+          (async () => {
+            const srv = http.createServer((req, res) => handler(req, res));
+            await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+            const base = 'http://127.0.0.1:' + srv.address().port;
+
+            const regRes = await fetch(base + '/api/registrations', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                fullName: 'Supabase Student',
+                rollNumber: '53',
+                email: 'sb53@example.com',
+                section: 'A',
+                branch: 'CSE',
+              }),
+            });
+            const regJson = await regRes.json();
+
+            const csrfRes = await fetch(base + '/api/csrf-token');
+            const csrfCookie = csrfRes.headers.getSetCookie().find((c) => c.startsWith('nx_csrf=')).split(';')[0];
+            const { csrfToken } = await csrfRes.json();
+
+            const loginRes = await fetch(base + '/api/admin/login', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                cookie: csrfCookie,
+                'x-csrf-token': csrfToken,
+              },
+              body: JSON.stringify({ email: 'host1@nxgen.edu', password: 'NxgenHost01@2026' }),
+            });
+            const loginJson = await loginRes.json();
+            const sessionCookie = loginRes.headers.getSetCookie().find((c) => c.startsWith('nx_admin_session=')).split(';')[0];
+            const postCsrfCookie = loginRes.headers.getSetCookie().find((c) => c.startsWith('nx_csrf=')).split(';')[0];
+            const authHeaders = {
+              'Content-Type': 'application/json',
+              cookie: sessionCookie + '; ' + postCsrfCookie,
+              'x-csrf-token': loginJson.csrfToken,
+            };
+
+            const acceptRes = await fetch(base + '/api/admin/scan/accept', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({ passToken: regJson.passToken }),
+            });
+            const dupAcceptRes = await fetch(base + '/api/admin/scan/accept', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({ passToken: regJson.passToken }),
+            });
+            const passStatusRes = await fetch(base + '/api/registrations/status/' + regJson.passToken);
+            const passStatusJson = await passStatusRes.json();
+            const dashRes = await fetch(base + '/api/admin/students?search=sb53@example.com', {
+              headers: { cookie: sessionCookie },
+            });
+            const dashJson = await dashRes.json();
+            const excelRes = await fetch(base + '/api/admin/excel/download', {
+              headers: { cookie: sessionCookie },
+            });
+            srv.close();
+            console.log(JSON.stringify({
+              regStatus: regRes.status,
+              loginStatus: loginRes.status,
+              acceptStatus: acceptRes.status,
+              dupAcceptStatus: dupAcceptRes.status,
+              passStatus: passStatusJson.status,
+              serial: passStatusJson.serialNumber,
+              dashTotal: dashJson.stats.totalStudents,
+              storageMode: dashJson.excelSync.storageMode,
+              excelStatus: excelRes.status,
+            }));
+          })();
+          `,
+        ],
+        {
+          cwd: path.resolve(__dirname, '..', '..'),
+          env: {
+            ...process.env,
+            VERCEL: '1',
+            POSTGRES_URL: '',
+            DATABASE_URL: '',
+            SESSION_SECRET: '',
+            SUPABASE_URL: `http://127.0.0.1:${sbPort}/rest/v1/`,
+            SUPABASE_SERVICE_ROLE_KEY: 'test-supabase-service-role-key',
+            EXCEL_EXPORT_PATH: path.join(tmpDir, 'sb-1.xlsx'),
+          },
+          encoding: 'utf8',
+          timeout: 15000,
+        }
+      );
+      const sbResult = JSON.parse(sbOut.trim());
+      assert.strictEqual(sbResult.regStatus, 201);
+      assert.strictEqual(sbResult.loginStatus, 200);
+      assert.strictEqual(sbResult.acceptStatus, 201);
+      assert.strictEqual(sbResult.dupAcceptStatus, 409);
+      assert.strictEqual(sbResult.passStatus, 'accepted');
+      assert.strictEqual(sbResult.serial, 1);
+      assert.strictEqual(sbResult.dashTotal, 1);
+      assert.strictEqual(sbResult.storageMode, 'supabase');
+      assert.strictEqual(sbResult.excelStatus, 200);
+    } finally {
+      await new Promise((r) => supabaseMockSrv.close(r));
+    }
 
     console.log('ALL BACKEND INTEGRATION TESTS PASSED!');
   } finally {

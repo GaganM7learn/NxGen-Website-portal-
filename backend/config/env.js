@@ -14,6 +14,22 @@ const postgresUrl = (
   ''
 ).trim();
 
+function normalizeSupabaseRestUrl(raw) {
+  const trimmed = (raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  return trimmed.endsWith('/rest/v1') ? trimmed : `${trimmed}/rest/v1`;
+}
+
+const supabaseRestUrl = normalizeSupabaseRestUrl(
+  process.env.SUPABASE_URL || process.env.SUPABASE_REST_URL || ''
+);
+const supabaseServiceRoleKey = (
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.SUPABASE_KEY ||
+  ''
+).trim();
+const isSupabaseConfigured = Boolean(supabaseRestUrl && supabaseServiceRoleKey);
+
 const blobToken = (process.env.BLOB_READ_WRITE_TOKEN || '').trim();
 
 function resolveProjectPath(inputPath, fallbackRelative, vercelFallback) {
@@ -82,9 +98,17 @@ const config = {
   rootDir: ROOT_DIR,
   isVercel,
   postgresUrl,
+  supabaseRestUrl,
+  supabaseServiceRoleKey,
+  isSupabaseConfigured,
+  hasIncompleteSupabaseConfig: Boolean(supabaseRestUrl && !supabaseServiceRoleKey),
   blobToken,
-  storageMode: postgresUrl ? 'postgres' : 'sqlite',
-  isEphemeralServerless: Boolean(isVercel && !postgresUrl),
+  storageMode: postgresUrl
+    ? 'postgres'
+    : isSupabaseConfigured
+    ? 'supabase'
+    : 'sqlite',
+  isEphemeralServerless: Boolean(isVercel && !postgresUrl && !isSupabaseConfigured),
   hasExplicitSessionSecret,
   port: Number.parseInt(process.env.PORT || '5000', 10),
   nodeEnv: process.env.NODE_ENV || 'development',

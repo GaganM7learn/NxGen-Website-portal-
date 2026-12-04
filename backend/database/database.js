@@ -14,6 +14,7 @@ try {
 const bcrypt = require('bcryptjs');
 const config = require('../config/env');
 const { DEFAULT_HOSTS } = require('../config/hosts');
+const supabaseRest = require('./supabaseRest');
 
 let DatabaseSyncClass = null;
 function getDatabaseSyncClass() {
@@ -524,6 +525,13 @@ async function initDatabase(sqlitePath = config.sqliteDbPath) {
     if (config.postgresUrl) {
       activeMode = 'postgres';
       await initPostgres();
+    } else if (config.isSupabaseConfigured) {
+      activeMode = 'supabase';
+      await supabaseRest.initSupabase({
+        accounts: buildConfiguredAdminAccounts(),
+        publicUserUrl: config.publicUserUrl,
+        computeFingerprint: computeAccountFingerprint,
+      });
     } else {
       activeMode = 'sqlite';
       initSqlite(sqlitePath);
@@ -547,6 +555,9 @@ async function ensureReady() {
 
 async function getSetting(key, fallback = null) {
   await ensureReady();
+  if (activeMode === 'supabase') {
+    return supabaseRest.getSetting(key, fallback);
+  }
   if (activeMode === 'postgres') {
     const res = await pgPool.query('SELECT value FROM settings WHERE key = $1', [key]);
     return res.rows[0]?.value ?? fallback;
@@ -559,6 +570,9 @@ async function getSetting(key, fallback = null) {
 
 async function setSetting(key, value) {
   await ensureReady();
+  if (activeMode === 'supabase') {
+    return supabaseRest.setSetting(key, value);
+  }
   if (activeMode === 'postgres') {
     await pgPool.query(
       `INSERT INTO settings (key, value, updated_at)
@@ -581,6 +595,9 @@ async function setSetting(key, value) {
 
 async function getAllStudentsForExport() {
   await ensureReady();
+  if (activeMode === 'supabase') {
+    return supabaseRest.getAllStudentsForExport();
+  }
   if (activeMode === 'postgres') {
     const res = await pgPool.query(`
       SELECT
@@ -624,6 +641,9 @@ async function getAllStudentsForExport() {
 
 async function getDashboardStats() {
   await ensureReady();
+  if (activeMode === 'supabase') {
+    return supabaseRest.getDashboardStats();
+  }
   if (activeMode === 'postgres') {
     const res = await pgPool.query(`
       SELECT
@@ -676,6 +696,18 @@ async function queryStudents({
 
   const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 10));
   const safeSortOrder = String(sortOrder).toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+
+  if (activeMode === 'supabase') {
+    return supabaseRest.queryStudents({
+      search,
+      branch,
+      section,
+      sortBy,
+      sortOrder,
+      page,
+      limit: safeLimit,
+    });
+  }
 
   if (activeMode === 'postgres') {
     const conditions = [];
@@ -840,6 +872,9 @@ async function queryStudents({
 
 async function findAdminByEmail(email) {
   await ensureReady();
+  if (activeMode === 'supabase') {
+    return supabaseRest.findAdminByEmail(email);
+  }
   if (activeMode === 'postgres') {
     const res = await pgPool.query(
       'SELECT id, email, password_hash FROM admins WHERE LOWER(email) = LOWER($1) LIMIT 1',
@@ -859,6 +894,19 @@ async function createSession({ adminId, email, ipAddress, userAgent }) {
   const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
   const csrfSecret = crypto.randomBytes(24).toString('hex');
   const expiresAt = Date.now() + config.sessionTtlMs;
+
+  if (activeMode === 'supabase') {
+    await supabaseRest.createSession({
+      tokenHash,
+      adminId,
+      email,
+      csrfSecret,
+      ipAddress,
+      userAgent,
+      expiresAt,
+    });
+    return { rawToken, csrfSecret, expiresAt };
+  }
 
   if (activeMode === 'postgres') {
     await pgPool.query(
@@ -883,6 +931,10 @@ async function findValidSession(rawToken) {
   if (!rawToken) return null;
   await ensureReady();
   const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+  if (activeMode === 'supabase') {
+    return supabaseRest.findValidSession(tokenHash);
+  }
 
   if (activeMode === 'postgres') {
     const res = await pgPool.query(
@@ -910,6 +962,10 @@ async function deleteSession(rawToken) {
   if (!rawToken) return;
   await ensureReady();
   const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  if (activeMode === 'supabase') {
+    await supabaseRest.deleteSession(tokenHash);
+    return;
+  }
   if (activeMode === 'postgres') {
     await pgPool.query('DELETE FROM sessions WHERE token_hash = $1', [tokenHash]);
     return;
@@ -921,6 +977,10 @@ async function purgeExpiredSessions() {
   await ensureReady();
   const now = Date.now();
   const cutoffIso = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+
+  if (activeMode === 'supabase') {
+    return supabaseRest.purgeExpiredSessions();
+  }
 
   if (activeMode === 'postgres') {
     await pgPool.query('DELETE FROM sessions WHERE expires_at <= $1', [now]);
@@ -958,6 +1018,19 @@ async function createPendingRegistration({ fullName, rollNumber, email = '', sec
   const passToken = crypto.randomBytes(24).toString('hex');
   const createdAt = new Date().toISOString();
   const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
+
+  if (activeMode === 'supabase') {
+    return supabaseRest.createPendingRegistration({
+      passToken,
+      fullName,
+      rollNumber,
+      email,
+      section,
+      branch,
+      createdAt,
+      expiresAt,
+    });
+  }
 
   if (activeMode === 'postgres') {
     const res = await pgPool.query(
@@ -997,6 +1070,10 @@ async function findPendingRegistrationByToken(passToken) {
   if (!passToken) return null;
   await ensureReady();
 
+  if (activeMode === 'supabase') {
+    return supabaseRest.findPendingRegistrationByToken(passToken);
+  }
+
   if (activeMode === 'postgres') {
     const res = await pgPool.query(
       `SELECT id, pass_token, full_name, roll_number, email, section, branch, status, accepted_student_id, accepted_by, created_at, expires_at, resolved_at
@@ -1025,6 +1102,10 @@ async function findPendingRegistrationByToken(passToken) {
 }
 
 async function getPendingRegistrationStatus(passToken) {
+  await ensureReady();
+  if (activeMode === 'supabase') {
+    return supabaseRest.getPendingRegistrationStatus(passToken);
+  }
   const pending = await findPendingRegistrationByToken(passToken);
   if (!pending) return null;
 
@@ -1068,6 +1149,10 @@ async function getPendingRegistrationStatus(passToken) {
 async function acceptPendingRegistration(passToken, hostEmail = '') {
   await ensureReady();
   const now = new Date().toISOString();
+
+  if (activeMode === 'supabase') {
+    return supabaseRest.acceptPendingRegistration(passToken, hostEmail);
+  }
 
   if (activeMode === 'postgres') {
     const client = await pgPool.connect();
@@ -1246,6 +1331,9 @@ async function acceptPendingRegistration(passToken, hostEmail = '') {
 
 async function rejectPendingRegistration(passToken, hostEmail = '') {
   await ensureReady();
+  if (activeMode === 'supabase') {
+    return supabaseRest.rejectPendingRegistration(passToken, hostEmail);
+  }
   const now = new Date().toISOString();
   const pending = await findPendingRegistrationByToken(passToken);
 
@@ -1282,6 +1370,9 @@ async function rejectPendingRegistration(passToken, hostEmail = '') {
 
 async function getPendingCount() {
   await ensureReady();
+  if (activeMode === 'supabase') {
+    return supabaseRest.getPendingCount();
+  }
   if (activeMode === 'postgres') {
     const res = await pgPool.query(
       `SELECT COUNT(*)::int AS "pendingCount"
