@@ -782,6 +782,63 @@ async function runTests() {
     assert.strictEqual(pgCheck.poolOpts.options, 'project=ep-cool');
     assert.strictEqual(pgCheck.badSql, false);
 
+    console.log('14. Verifying vercel.json routing guard and api/[...all].js catch-all URL handling...');
+    const vercelCfg = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '..', '..', 'vercel.json'), 'utf8')
+    );
+    assert.strictEqual(
+      vercelCfg.rewrites.some((r) => r.source === '/(.*)'),
+      false,
+      'vercel.json must not rewrite all paths including /api to /index.html'
+    );
+    assert.ok(
+      vercelCfg.rewrites.some((r) => String(r.source).includes('?!api')),
+      'vercel.json SPA rewrite must exclude /api'
+    );
+    assert.ok(fs.existsSync(path.resolve(__dirname, '..', '..', 'api', '[...all].js')));
+
+    const catchAllCheck = invokeServerless(`
+      const http = require('http');
+      const catchAll = require('./api/[...all]');
+      (async () => {
+        const srv = http.createServer((req, res) => {
+          if (req.url.startsWith('/_stripped')) {
+            req.query = { all: ['registrations'] };
+            req.url = '/_stripped';
+          }
+          return catchAll(req, res);
+        });
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        const p = srv.address().port;
+        const rDirect = await fetch('http://127.0.0.1:' + p + '/api/registrations', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: 'CatchAll User',
+            rollNumber: 'CA-1',
+            email: 'ca1@example.com',
+            section: 'A',
+            branch: 'CSE',
+          }),
+        });
+        const rReconstructed = await fetch('http://127.0.0.1:' + p + '/_stripped', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: 'CatchAll Reconstructed',
+            rollNumber: 'CA-2',
+            email: 'ca2@example.com',
+            section: 'B',
+            branch: 'AI/ML',
+          }),
+        });
+        srv.close();
+        console.log(JSON.stringify({ directStatus: rDirect.status, reconstructedStatus: rReconstructed.status }));
+      })();
+    `);
+    assert.strictEqual(catchAllCheck.directStatus, 201);
+    assert.strictEqual(catchAllCheck.reconstructedStatus, 201);
+
     console.log('ALL BACKEND INTEGRATION TESTS PASSED!');
   } finally {
     await new Promise((resolve) => server.close(resolve));

@@ -16,6 +16,9 @@ function formatNonJsonHttpError(status, rawText, fallback) {
   if (trimmed && !trimmed.startsWith('<') && trimmed.length <= 220) {
     return `${trimmed} (HTTP ${status})`;
   }
+  if (status === 405) {
+    return 'API route rejected POST/PUT (HTTP 405). Redeploy from repo root with Vercel Root Directory empty (not "frontend") so /api serverless functions run.';
+  }
   return status >= 500
     ? `${fallback} (HTTP ${status} — check Vercel backend logs and database settings.)`
     : `${fallback} (HTTP ${status})`;
