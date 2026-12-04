@@ -12,39 +12,53 @@ function isHttpsRequest(req) {
   if (typeof forwardedProto === 'string') {
     return forwardedProto.split(',')[0].trim().toLowerCase() === 'https';
   }
-  return false;
+  return Boolean(config.isVercel);
+}
+
+function isCrossSiteRequest(req) {
+  if (config.cookieCrossSite) return true;
+  if (!isHttpsRequest(req)) return false;
+
+  const origin = req?.get?.('origin');
+  const rawHost = req?.get?.('x-forwarded-host') || req?.get?.('host');
+  if (!origin || !rawHost) return false;
+
+  const reqHost = rawHost.split(',')[0].trim().toLowerCase();
+  try {
+    return new URL(origin).host.toLowerCase() !== reqHost;
+  } catch (_) {
+    return false;
+  }
+}
+
+function buildCookieOptions(req, { includeMaxAge = true } = {}) {
+  const https = isHttpsRequest(req);
+  const crossSite = isCrossSiteRequest(req);
+  const options = {
+    httpOnly: true,
+    sameSite: crossSite ? 'none' : 'lax',
+    secure: crossSite ? true : https,
+    path: '/',
+  };
+  if (config.cookieDomain) {
+    options.domain = config.cookieDomain;
+  }
+  if (includeMaxAge) {
+    options.maxAge = config.sessionTtlMs;
+  }
+  return options;
 }
 
 function getSessionCookieOptions(req) {
-  const https = isHttpsRequest(req);
-  return {
-    httpOnly: true,
-    sameSite: config.cookieCrossSite ? 'none' : 'lax',
-    secure: config.cookieCrossSite ? true : https,
-    path: '/',
-    maxAge: config.sessionTtlMs,
-  };
+  return buildCookieOptions(req, { includeMaxAge: true });
 }
 
 function getClearSessionCookieOptions(req) {
-  const https = isHttpsRequest(req);
-  return {
-    httpOnly: true,
-    sameSite: config.cookieCrossSite ? 'none' : 'lax',
-    secure: config.cookieCrossSite ? true : https,
-    path: '/',
-  };
+  return buildCookieOptions(req, { includeMaxAge: false });
 }
 
 function getCsrfCookieOptions(req) {
-  const https = isHttpsRequest(req);
-  return {
-    httpOnly: false,
-    sameSite: config.cookieCrossSite ? 'none' : 'lax',
-    secure: config.cookieCrossSite ? true : https,
-    path: '/',
-    maxAge: config.sessionTtlMs,
-  };
+  return buildCookieOptions(req, { includeMaxAge: true });
 }
 
 function signCsrfValue(nonce) {

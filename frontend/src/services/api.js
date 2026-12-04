@@ -4,69 +4,107 @@ export function apiUrl(path) {
   return `${API_BASE}${path}`;
 }
 
-function readCookie(name) {
-  const match = document.cookie
-    .split('; ')
-    .find((row) => row.startsWith(`${name}=`));
-  return match ? decodeURIComponent(match.split('=')[1]) : '';
+let cachedCsrfToken = '';
+let pendingCsrfPromise = null;
+
+export function clearCachedCsrfToken() {
+  cachedCsrfToken = '';
 }
 
-let cachedCsrfToken = '';
-
 export async function ensureCsrfToken(forceRefresh = false) {
-  if (!forceRefresh) {
-    const fromCookie = readCookie('nx_csrf');
-    if (fromCookie) {
-      cachedCsrfToken = fromCookie;
-      return fromCookie;
-    }
-    if (cachedCsrfToken) {
-      return cachedCsrfToken;
-    }
+  if (!forceRefresh && cachedCsrfToken) {
+    return cachedCsrfToken;
   }
 
-  const res = await fetch(apiUrl('/api/csrf-token'), {
-    method: 'GET',
-    credentials: 'include',
-  });
-  if (!res.ok) {
-    throw new Error('Failed to initialize security token.');
+  if (!forceRefresh && pendingCsrfPromise) {
+    return pendingCsrfPromise;
   }
-  const data = await res.json();
-  cachedCsrfToken = data.csrfToken || '';
-  return cachedCsrfToken;
+
+  const fetchPromise = (async () => {
+    const res = await fetch(apiUrl('/api/csrf-token'), {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      throw new Error('Failed to initialize security token.');
+    }
+    const data = await res.json();
+    const token = data?.csrfToken || '';
+    if (!token) {
+      throw new Error('Security token missing from server response.');
+    }
+    cachedCsrfToken = token;
+    return cachedCsrfToken;
+  })();
+
+  if (!forceRefresh) {
+    pendingCsrfPromise = fetchPromise;
+  }
+
+  try {
+    return await fetchPromise;
+  } finally {
+    if (pendingCsrfPromise === fetchPromise) {
+      pendingCsrfPromise = null;
+    }
+  }
+}
+
+function isCsrfRejection(status, code, message) {
+  return (
+    status === 403 &&
+    ((typeof code === 'string' && code.startsWith('CSRF_')) ||
+      /csrf/i.test(message || ''))
+  );
 }
 
 async function request(path, options = {}) {
-  const method = (options.method || 'GET').toUpperCase();
-  const headers = new Headers(options.headers || {});
+  const {
+    csrf = false,
+    responseType,
+    forceCsrfRefresh = false,
+    _csrfRetried = false,
+    ...fetchOptions
+  } = options;
 
-  if (options.body && !(options.body instanceof FormData)) {
+  const method = (fetchOptions.method || 'GET').toUpperCase();
+  const headers = new Headers(fetchOptions.headers || {});
+
+  if (fetchOptions.body && !(fetchOptions.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
   }
 
-  if (options.csrf && method !== 'GET' && method !== 'HEAD') {
-    const token = await ensureCsrfToken();
+  if (csrf && method !== 'GET' && method !== 'HEAD') {
+    const token = await ensureCsrfToken(forceCsrfRefresh);
     if (token) {
       headers.set('X-CSRF-Token', token);
     }
   }
 
   const response = await fetch(apiUrl(path), {
-    ...options,
+    ...fetchOptions,
     method,
     headers,
     credentials: 'include',
+    cache: fetchOptions.cache || 'no-store',
   });
 
-  if (options.responseType === 'blob') {
+  if (responseType === 'blob') {
     if (!response.ok) {
       let msg = 'Download failed.';
+      let code = '';
       try {
         const errJson = await response.json();
         msg = errJson.error || msg;
+        code = errJson.code || '';
       } catch (_) {
         // ignore parse failure
+      }
+      if (csrf && !_csrfRetried && isCsrfRejection(response.status, code, msg)) {
+        cachedCsrfToken = '';
+        await ensureCsrfToken(true);
+        return request(path, { ...options, forceCsrfRefresh: false, _csrfRetried: true });
       }
       const err = new Error(msg);
       err.status = response.status;
@@ -83,8 +121,14 @@ async function request(path, options = {}) {
   }
 
   if (!response.ok) {
+    if (csrf && !_csrfRetried && isCsrfRejection(response.status, data?.code, data?.error)) {
+      cachedCsrfToken = '';
+      await ensureCsrfToken(true);
+      return request(path, { ...options, forceCsrfRefresh: false, _csrfRetried: true });
+    }
     const err = new Error(data?.error || 'Request failed.');
     err.status = response.status;
+    err.code = data?.code || null;
     err.errors = data?.errors || null;
     throw err;
   }

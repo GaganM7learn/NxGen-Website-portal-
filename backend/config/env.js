@@ -39,8 +39,18 @@ function parseOrigins(raw) {
   if (process.env.VERCEL_URL) {
     origins.push(`https://${process.env.VERCEL_URL}`);
   }
+  if (process.env.VERCEL_BRANCH_URL) {
+    origins.push(`https://${process.env.VERCEL_BRANCH_URL}`);
+  }
   if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
     origins.push(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
+  }
+  if (process.env.PUBLIC_USER_URL) {
+    try {
+      origins.push(new URL(process.env.PUBLIC_USER_URL.trim()).origin);
+    } catch (_) {
+      // ignore invalid URL here; qrService validates PUBLIC_USER_URL
+    }
   }
   return Array.from(new Set(origins));
 }
@@ -56,9 +66,11 @@ function parseHostsJson(raw) {
   }
 }
 
-const sessionSecret =
-  (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()) ||
-  crypto.randomBytes(32).toString('hex');
+const explicitSessionSecret =
+  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim();
+const hasExplicitSessionSecret = Boolean(explicitSessionSecret);
+let activeSessionSecret =
+  explicitSessionSecret || crypto.randomBytes(32).toString('hex');
 
 const vercelPublicUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL
   ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
@@ -73,6 +85,7 @@ const config = {
   blobToken,
   storageMode: postgresUrl ? 'postgres' : 'sqlite',
   isEphemeralServerless: Boolean(isVercel && !postgresUrl),
+  hasExplicitSessionSecret,
   port: Number.parseInt(process.env.PORT || '5000', 10),
   nodeEnv: process.env.NODE_ENV || 'development',
   isProduction: process.env.NODE_ENV === 'production' || isVercel,
@@ -80,13 +93,21 @@ const config = {
   adminPassword: process.env.ADMIN_PASSWORD || '',
   adminPasswordHash: (process.env.ADMIN_PASSWORD_HASH || '').trim(),
   customHosts: parseHostsJson(process.env.HOSTS_JSON),
-  sessionSecret,
+  get sessionSecret() {
+    return activeSessionSecret;
+  },
+  setRuntimeSessionSecret(secret) {
+    if (!hasExplicitSessionSecret && typeof secret === 'string' && secret.trim()) {
+      activeSessionSecret = secret.trim();
+    }
+  },
   sessionTtlMs:
     Math.max(1, Number.parseInt(process.env.SESSION_TTL_HOURS || '12', 10)) *
     60 *
     60 *
     1000,
   cookieCrossSite: String(process.env.COOKIE_CROSS_SITE || '').toLowerCase() === 'true',
+  cookieDomain: (process.env.COOKIE_DOMAIN || '').trim(),
   publicUserUrl: (
     process.env.PUBLIC_USER_URL ||
     vercelPublicUrl ||

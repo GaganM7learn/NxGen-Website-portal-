@@ -20,6 +20,15 @@ const {
 
 const router = express.Router();
 
+// Prevent browser/CDN caching of admin auth, session, and dashboard responses
+router.use((req, res, next) => {
+  if (req.path !== '/events') {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+  }
+  next();
+});
+
 // Rate limit per IP + host email so 30 hosts on shared Wi-Fi never lock each other out
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,

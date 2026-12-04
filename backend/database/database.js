@@ -53,8 +53,9 @@ function buildConfiguredAdminAccounts() {
 }
 
 function computeAccountFingerprint(email, material) {
+  // Deterministic hash independent of runtime sessionSecret so cold starts never invalidate active sessions
   return crypto
-    .createHmac('sha256', config.sessionSecret)
+    .createHash('sha256')
     .update(`${email}:${material}`)
     .digest('hex');
 }
@@ -144,10 +145,29 @@ function initSqlite(dbPath = config.sqliteDbPath) {
 
   sqliteDb = db;
   migrateSqliteSchema();
+  syncSqliteRuntimeSecret();
   syncSqliteAdmins();
   syncSqlitePublicUrl();
   sqliteDb.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());
   return sqliteDb;
+}
+
+function syncSqliteRuntimeSecret() {
+  if (config.hasExplicitSessionSecret) return;
+  const candidate = crypto.randomBytes(32).toString('hex');
+  sqliteDb
+    .prepare(
+      `INSERT INTO settings (key, value, updated_at)
+       VALUES ('runtime_signing_secret', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+       ON CONFLICT(key) DO NOTHING`
+    )
+    .run(candidate);
+  const row = toPlainObject(
+    sqliteDb.prepare("SELECT value FROM settings WHERE key = 'runtime_signing_secret'").get()
+  );
+  if (row?.value) {
+    config.setRuntimeSessionSecret(row.value);
+  }
 }
 
 function migrateSqliteSchema() {
@@ -345,10 +365,28 @@ async function initPostgres() {
   `);
 
   pgPool = pool;
+  await syncPostgresRuntimeSecret();
   await syncPostgresAdmins();
   await syncPostgresPublicUrl();
   await pool.query('DELETE FROM sessions WHERE expires_at <= $1', [Date.now()]);
   return pgPool;
+}
+
+async function syncPostgresRuntimeSecret() {
+  if (config.hasExplicitSessionSecret) return;
+  const candidate = crypto.randomBytes(32).toString('hex');
+  await pgPool.query(
+    `INSERT INTO settings (key, value, updated_at)
+     VALUES ('runtime_signing_secret', $1, NOW())
+     ON CONFLICT (key) DO NOTHING`,
+    [candidate]
+  );
+  const res = await pgPool.query(
+    "SELECT value FROM settings WHERE key = 'runtime_signing_secret'"
+  );
+  if (res.rows[0]?.value) {
+    config.setRuntimeSessionSecret(res.rows[0].value);
+  }
 }
 
 async function syncPostgresAdmins() {
@@ -380,7 +418,9 @@ async function syncPostgresAdmins() {
       await pgPool.query('DELETE FROM sessions WHERE admin_id = $1', [existing.id]);
     } else {
       await pgPool.query(
-        'INSERT INTO admins (email, password_hash, env_fingerprint) VALUES ($1, $2, $3)',
+        `INSERT INTO admins (email, password_hash, env_fingerprint)
+         VALUES ($1, $2, $3)
+         ON CONFLICT ((LOWER(email))) DO NOTHING`,
         [acc.email, hash, fingerprint]
       );
     }
@@ -1212,6 +1252,7 @@ async function closeDatabase() {
 
 module.exports = {
   initDatabase,
+  ensureReady,
   getDb,
   closeDatabase,
   getSetting,

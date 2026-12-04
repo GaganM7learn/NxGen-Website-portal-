@@ -1,4 +1,5 @@
 const assert = require('assert');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -540,6 +541,168 @@ async function runTests() {
 
     // Host 30 on same IP is NOT blocked by admin@nexgen.edu's failed attempts
     await loginAsHost('host30@nxgen.edu', 'NxgenHost30@2026');
+
+    console.log('12. Testing HTTPS cookie flags, CORS, expired sessions, and multi-instance serverless CSRF persistence...');
+    const vercelHost = 'nxgen-preview-check.vercel.app';
+    const vercelOrigin = `https://${vercelHost}`;
+    const preflightRes = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: vercelOrigin,
+        'X-Forwarded-Host': vercelHost,
+        'X-Forwarded-Proto': 'https',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'Content-Type, X-CSRF-Token',
+      },
+    });
+    assert.ok(preflightRes.status === 200 || preflightRes.status === 204);
+    assert.strictEqual(preflightRes.headers.get('access-control-allow-origin'), vercelOrigin);
+    assert.strictEqual(preflightRes.headers.get('access-control-allow-credentials'), 'true');
+    assert.ok(
+      (preflightRes.headers.get('access-control-allow-headers') || '').toLowerCase().includes('x-csrf-token')
+    );
+
+    const blockedCors = await fetch(`${baseUrl}/api/csrf-token`, {
+      headers: {
+        Origin: 'https://unauthorized-site.example.com',
+        'X-Forwarded-Host': vercelHost,
+        'X-Forwarded-Proto': 'https',
+      },
+    });
+    assert.strictEqual(blockedCors.status, 403);
+
+    const httpsCsrfRes = await fetch(`${baseUrl}/api/csrf-token`, {
+      headers: { Origin: vercelOrigin, 'X-Forwarded-Host': vercelHost, 'X-Forwarded-Proto': 'https' },
+    });
+    assert.strictEqual(httpsCsrfRes.status, 200);
+    assert.ok((httpsCsrfRes.headers.get('cache-control') || '').includes('no-store'));
+    const httpsCsrfCookieRaw = httpsCsrfRes.headers.getSetCookie().find((c) => c.startsWith('nx_csrf='));
+    assert.ok(httpsCsrfCookieRaw && httpsCsrfCookieRaw.includes('HttpOnly') && httpsCsrfCookieRaw.includes('Secure') && httpsCsrfCookieRaw.includes('SameSite=Lax'));
+    const httpsCsrfBody = await httpsCsrfRes.json();
+
+    // Tampered CSRF token must return CSRF_INVALID
+    const forgedCsrfRes = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: 'nx_csrf=deadbeef.0000000000000000000000000000000000000000000000000000000000000000',
+        'X-CSRF-Token': 'deadbeef.0000000000000000000000000000000000000000000000000000000000000000',
+      },
+      body: JSON.stringify({ email: 'host1@nxgen.edu', password: 'NxgenHost01@2026' }),
+    });
+    assert.strictEqual(forgedCsrfRes.status, 403);
+    assert.strictEqual((await forgedCsrfRes.json()).code, 'CSRF_INVALID');
+
+    // Valid HTTPS login sets Secure + HttpOnly + SameSite=Lax session cookie
+    const httpsLoginRes = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: vercelOrigin,
+        'X-Forwarded-Host': vercelHost,
+        'X-Forwarded-Proto': 'https',
+        Cookie: `nx_csrf=${httpsCsrfBody.csrfToken}`,
+        'X-CSRF-Token': httpsCsrfBody.csrfToken,
+      },
+      body: JSON.stringify({ email: 'host1@nxgen.edu', password: 'NxgenHost01@2026' }),
+    });
+    assert.strictEqual(httpsLoginRes.status, 200);
+    const httpsSessionCookieRaw = httpsLoginRes.headers.getSetCookie().find((c) => c.startsWith('nx_admin_session='));
+    assert.ok(httpsSessionCookieRaw && httpsSessionCookieRaw.includes('HttpOnly') && httpsSessionCookieRaw.includes('Secure') && httpsSessionCookieRaw.includes('SameSite=Lax'));
+
+    // Multi-instance Vercel serverless simulation via api/index.js WITHOUT explicit SESSION_SECRET
+    const serverlessDbPath = path.join(tmpDir, 'serverless-shared.db');
+    const serverlessExcelPath = path.join(tmpDir, 'serverless-1.xlsx');
+    const serverlessEnv = {
+      ...process.env,
+      NODE_ENV: 'production',
+      VERCEL: '1',
+      VERCEL_URL: 'nxgen-serverless-test.vercel.app',
+      SESSION_SECRET: '',
+      SQLITE_DB_PATH: serverlessDbPath,
+      EXCEL_EXPORT_PATH: serverlessExcelPath,
+    };
+    const invokeServerless = (scriptBody) =>
+      JSON.parse(
+        execFileSync(process.execPath, ['-e', scriptBody], {
+          cwd: path.resolve(__dirname, '..', '..'),
+          env: serverlessEnv,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }).trim()
+      );
+
+    // Instance 1 issues CSRF token with SESSION_SECRET unset
+    const s1 = invokeServerless(`
+      const http = require('http');
+      const handler = require('./api/index');
+      (async () => {
+        const srv = http.createServer((req, res) => handler(req, res));
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        const r1 = await fetch('http://127.0.0.1:' + srv.address().port + '/api/csrf-token', {
+          headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'nxgen-serverless-test.vercel.app' }
+        });
+        const setCookie = r1.headers.getSetCookie();
+        const body = await r1.json();
+        srv.close();
+        console.log(JSON.stringify({ status: r1.status, csrfToken: body.csrfToken, setCookie }));
+      })();
+    `);
+    assert.strictEqual(s1.status, 200);
+    assert.ok(s1.csrfToken);
+
+    // Separate cold-started Instance 2 verifies Instance 1's CSRF token and creates session
+    const s2 = invokeServerless(`
+      const http = require('http');
+      const handler = require('./api/index');
+      (async () => {
+        const srv = http.createServer((req, res) => handler(req, res));
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        const r2 = await fetch('http://127.0.0.1:' + srv.address().port + '/api/admin/login', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-proto': 'https',
+            'x-forwarded-host': 'nxgen-serverless-test.vercel.app',
+            origin: 'https://nxgen-serverless-test.vercel.app',
+            cookie: 'nx_csrf=${s1.csrfToken}',
+            'x-csrf-token': '${s1.csrfToken}'
+          },
+          body: JSON.stringify({ email: 'host2@nxgen.edu', password: 'NxgenHost02@2026' })
+        });
+        const cookies = r2.headers.getSetCookie();
+        const body = await r2.json();
+        srv.close();
+        console.log(JSON.stringify({ status: r2.status, body, cookies }));
+      })();
+    `);
+    assert.strictEqual(s2.status, 200, `Serverless instance 2 login failed: ${JSON.stringify(s2)}`);
+    const sessionPair = s2.cookies.find((c) => c.startsWith('nx_admin_session=')).split(';')[0];
+
+    // Separate cold-started Instance 3 verifies persisted session, then expires it and confirms 401
+    const s3 = invokeServerless(`
+      const http = require('http');
+      const { DatabaseSync } = require('node:sqlite');
+      const handler = require('./api/index');
+      (async () => {
+        const srv = http.createServer((req, res) => handler(req, res));
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        const port = srv.address().port;
+        const me1 = await fetch('http://127.0.0.1:' + port + '/api/admin/me', {
+          headers: { cookie: '${sessionPair}' }
+        });
+        const db = new DatabaseSync(process.env.SQLITE_DB_PATH);
+        db.exec('UPDATE sessions SET expires_at = 0');
+        db.close();
+        const meExpired = await fetch('http://127.0.0.1:' + port + '/api/admin/me', {
+          headers: { cookie: '${sessionPair}' }
+        });
+        srv.close();
+        console.log(JSON.stringify({ validStatus: me1.status, expiredStatus: meExpired.status }));
+      })();
+    `);
+    assert.strictEqual(s3.validStatus, 200);
+    assert.strictEqual(s3.expiredStatus, 401);
 
     console.log('ALL BACKEND INTEGRATION TESTS PASSED!');
   } finally {

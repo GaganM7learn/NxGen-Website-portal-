@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Lock, Mail, Eye, EyeOff, AlertCircle, Loader2, X, Shield } from 'lucide-react';
-import { api } from '../services/api';
+import { api, ensureCsrfToken } from '../services/api';
 
 export default function AdminLogin({
   isOpen = true,
@@ -17,6 +17,7 @@ export default function AdminLogin({
 
   useEffect(() => {
     if (!isOpen) return undefined;
+    ensureCsrfToken(true).catch(() => {});
     const timer = setTimeout(() => {
       emailInputRef.current?.focus();
     }, 40);

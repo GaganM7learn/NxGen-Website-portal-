@@ -15,7 +15,44 @@ const { issueCsrfToken } = require('./middleware/csrfMiddleware');
 const registrationRoutes = require('./routes/registrationRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 
+function isOriginAllowed(origin, req) {
+  if (!origin) return true;
+  if (config.corsOrigins.includes(origin)) return true;
+
+  const rawHost = req.get('x-forwarded-host') || req.get('host');
+  if (!rawHost) return false;
+  const reqHost = rawHost.split(',')[0].trim().toLowerCase();
+  const isHttps =
+    config.isVercel ||
+    req.secure ||
+    String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase() === 'https';
+  const expectedProto = isHttps ? 'https:' : 'http:';
+
+  try {
+    const parsed = new URL(origin);
+    return parsed.protocol === expectedProto && parsed.host.toLowerCase() === reqHost;
+  } catch (_) {
+    return false;
+  }
+}
+
 function createApp() {
+  if (config.isVercel) {
+    if (!config.postgresUrl) {
+      console.warn(
+        '[Vercel Config Warning] POSTGRES_URL / DATABASE_URL is not set. Admin sessions and student records will not persist across serverless instances.'
+      );
+    }
+    if (!config.hasExplicitSessionSecret) {
+      console.warn(
+        '[Vercel Config Warning] SESSION_SECRET is not set. Falling back to database-persisted runtime secret.'
+      );
+    }
+  }
+
   initDatabase().catch((err) => {
     console.error('[Database] Background init error:', err);
   });
@@ -40,31 +77,42 @@ function createApp() {
     })
   );
 
-  app.use(
-    cors({
-      origin(origin, callback) {
-        if (!origin) return callback(null, true);
-        if (config.corsOrigins.includes(origin)) {
-          return callback(null, true);
-        }
-        return callback(new Error('Origin not allowed by CORS'));
-      },
-      credentials: true,
-      exposedHeaders: ['Content-Disposition', 'X-Excel-Sync-Count'],
-    })
-  );
+  const corsDelegate = (req, callback) => {
+    const origin = req.header('Origin');
+    if (isOriginAllowed(origin, req)) {
+      return callback(null, {
+        origin: true,
+        credentials: true,
+        methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+        allowedHeaders: ['Content-Type', 'X-CSRF-Token', 'Authorization'],
+        exposedHeaders: ['Content-Disposition', 'X-Excel-Sync-Count'],
+      });
+    }
+    return callback(new Error('Origin not allowed by CORS'));
+  };
+
+  app.use(cors(corsDelegate));
+  app.options('*', cors(corsDelegate));
 
   app.use(express.json({ limit: '64kb' }));
   app.use(cookieParser());
 
   // Health & CSRF endpoints
   app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.status(200).json({ status: 'ok', service: 'nxgen-registration-api' });
   });
 
-  app.get('/api/csrf-token', (req, res) => {
-    const csrfToken = issueCsrfToken(req, res);
-    res.status(200).json({ csrfToken });
+  app.get('/api/csrf-token', async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Vary', 'Origin, Cookie');
+      const csrfToken = await issueCsrfToken(req, res);
+      return res.status(200).json({ csrfToken });
+    } catch (err) {
+      return next(err);
+    }
   });
 
   // Public registration endpoint (saves student only; exposes no records)
