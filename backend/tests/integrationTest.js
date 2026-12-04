@@ -2,7 +2,45 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const ExcelJS = require('exceljs');
+const fflate = require('fflate');
+
+function parseXlsxFromBuffer(buf) {
+  const files = fflate.unzipSync(new Uint8Array(buf));
+  const workbookXml = Buffer.from(files['xl/workbook.xml'] || []).toString('utf8');
+  const sheetXml = Buffer.from(files['xl/worksheets/sheet1.xml'] || []).toString('utf8');
+  const stylesXml = Buffer.from(files['xl/styles.xml'] || []).toString('utf8');
+  const sstXml = Buffer.from(files['xl/sharedStrings.xml'] || []).toString('utf8');
+
+  const sharedStrings = [];
+  const siMatches = sstXml.matchAll(/<si>([\s\S]*?)<\/si>/g);
+  for (const m of siMatches) {
+    const tMatches = [...m[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((x) => x[1]);
+    sharedStrings.push(
+      tMatches
+        .join('')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+    );
+  }
+
+  const rows = [];
+  for (const rm of sheetXml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
+    const rowCells = [];
+    for (const cm of rm[1].matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/g)) {
+      const attrs = cm[1];
+      const inner = cm[2];
+      const vMatch = inner.match(/<v>([\s\S]*?)<\/v>/);
+      const valRaw = vMatch ? vMatch[1] : '';
+      const isString = /\bt="s"/.test(attrs);
+      rowCells.push(isString ? sharedStrings[Number(valRaw)] : Number(valRaw));
+    }
+    rows.push(rowCells);
+  }
+
+  return { workbookXml, sheetXml, stylesXml, rows };
+}
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexgen-reg-test-'));
 const testDbPath = path.join(tmpDir, 'test-students.db');
@@ -203,9 +241,9 @@ async function runTests() {
     const declinedPass = await declinedSubmit.json();
 
     // Verify Excel still has 0 student rows before host acceptance
-    const preAcceptWb = new ExcelJS.Workbook();
-    await preAcceptWb.xlsx.readFile(testExcelPath);
-    assert.strictEqual(preAcceptWb.getWorksheet(EXCEL_WORKSHEET_NAME).actualRowCount, 1);
+    const preAcceptParsed = parseXlsxFromBuffer(fs.readFileSync(testExcelPath));
+    assert.ok(preAcceptParsed.workbookXml.includes(`name="${EXCEL_WORKSHEET_NAME}"`));
+    assert.strictEqual(preAcceptParsed.rows.length, 1);
 
     console.log('4. Testing CSRF enforcement, wrong admin login, and valid admin login...');
     const csrfRes = await apiFetch('/api/csrf-token');
@@ -311,21 +349,15 @@ async function runTests() {
 
     console.log('7. Verifying 1.xlsx structure, worksheet name, columns, freeze pane, and accepted records...');
     assert.ok(fs.existsSync(testExcelPath), '1.xlsx must exist after acceptances');
-    const wb = new ExcelJS.Workbook();
-    await wb.xlsx.readFile(testExcelPath);
-    const ws = wb.getWorksheet(EXCEL_WORKSHEET_NAME);
-    assert.ok(ws, `Worksheet "${EXCEL_WORKSHEET_NAME}" must exist`);
-    assert.strictEqual(ws.views[0].state, 'frozen');
-    assert.strictEqual(ws.views[0].ySplit, 1);
-
-    const headers = [];
-    ws.getRow(1).eachCell((cell) => headers.push(cell.value));
-    assert.deepStrictEqual(headers, EXCEL_COLUMNS);
-    assert.strictEqual(ws.getRow(1).getCell(1).font.bold, true);
-    assert.strictEqual(ws.actualRowCount, 6); // 1 header + 5 accepted students (including three 53s, declined excluded)
-    assert.strictEqual(ws.getRow(2).getCell(2).value, 'Aarav Sharma');
-    assert.strictEqual(ws.getRow(2).getCell(4).value, 'aarav@example.com');
-    assert.strictEqual(ws.getRow(6).getCell(3).value, '53');
+    const parsedWb = parseXlsxFromBuffer(fs.readFileSync(testExcelPath));
+    assert.ok(parsedWb.workbookXml.includes(`name="${EXCEL_WORKSHEET_NAME}"`));
+    assert.ok(parsedWb.sheetXml.includes('ySplit="1"') && parsedWb.sheetXml.includes('state="frozen"'));
+    assert.ok(parsedWb.stylesXml.includes('<b/>'));
+    assert.deepStrictEqual(parsedWb.rows[0], EXCEL_COLUMNS);
+    assert.strictEqual(parsedWb.rows.length, 6); // 1 header + 5 accepted students (including three 53s, declined excluded)
+    assert.strictEqual(parsedWb.rows[1][1], 'Aarav Sharma');
+    assert.strictEqual(parsedWb.rows[1][3], 'aarav@example.com');
+    assert.strictEqual(parsedWb.rows[5][2], '53');
 
     console.log('8. Testing dashboard stats, email search, filter, sort, pagination...');
     const dashRes = await apiFetch('/api/admin/students?search=diya@example.com&branch=AI%2FML');
@@ -352,9 +384,8 @@ async function runTests() {
     const dlExcel = await apiFetch('/api/admin/excel/download');
     assert.strictEqual(dlExcel.status, 200);
     const dlBuffer = Buffer.from(await dlExcel.arrayBuffer());
-    const dlWb = new ExcelJS.Workbook();
-    await dlWb.xlsx.load(dlBuffer);
-    assert.strictEqual(dlWb.getWorksheet('Student Registrations').actualRowCount, 6);
+    const dlParsed = parseXlsxFromBuffer(dlBuffer);
+    assert.strictEqual(dlParsed.rows.length, 6);
 
     console.log('10. Testing Portal QR Code generation, non-localhost default, PNG download, and URL regeneration...');
     const qrRes = await apiFetch('/api/admin/qr');
@@ -487,11 +518,9 @@ async function runTests() {
     }
 
     await syncExcelWorkbook();
-    const unifiedWb = new ExcelJS.Workbook();
-    await unifiedWb.xlsx.readFile(testExcelPath);
-    const unifiedWs = unifiedWb.getWorksheet(EXCEL_WORKSHEET_NAME);
+    const unifiedParsed = parseXlsxFromBuffer(fs.readFileSync(testExcelPath));
     // 1 header + 5 earlier + 1 race winner + 30 multi-host = 37 rows
-    assert.strictEqual(unifiedWs.actualRowCount, 37);
+    assert.strictEqual(unifiedParsed.rows.length, 37);
 
     // Rate limiting keyed per IP+email (8 failed attempts for admin@nexgen.edu -> 429, while host30 can still log in!)
     for (let i = 0; i < 7; i += 1) {

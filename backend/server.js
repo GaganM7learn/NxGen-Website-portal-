@@ -119,8 +119,8 @@ async function startServer() {
     console.log(`Nxgen Registration API listening on http://localhost:${config.port}`);
   });
   server.requestTimeout = 30000;
-  server.headersTimeout = 35000;
   server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
   return server;
 }
 

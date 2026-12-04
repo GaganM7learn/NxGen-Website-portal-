@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const ExcelJS = require('exceljs');
+const writeXlsxFile = require('write-excel-file/node');
 const config = require('../config/env');
 const { EXCEL_WORKSHEET_NAME, EXCEL_COLUMNS } = require('../config/constants');
 const { getAllStudentsForExport } = require('../database/database');
@@ -32,19 +32,9 @@ function formatRegistrationDate(isoString) {
   return `${yyyy}-${mm}-${dd} ${hh}:${min}:${sec}`;
 }
 
-async function buildWorkbook(students) {
-  const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'Nxgen Student Registration System';
-  workbook.created = new Date();
-  workbook.modified = new Date();
-
-  const worksheet = workbook.addWorksheet(EXCEL_WORKSHEET_NAME, {
-    views: [{ state: 'frozen', ySplit: 1 }],
-    properties: { defaultRowHeight: 22 },
-  });
-
-  const rows = students.map((student) => [
-    student.serial_number,
+function buildWorkbookSpec(students) {
+  const rawRows = students.map((student) => [
+    Number(student.serial_number),
     student.full_name,
     student.roll_number,
     student.email || '',
@@ -54,102 +44,73 @@ async function buildWorkbook(students) {
     formatRegistrationDate(student.registered_at),
   ]);
 
-  if (rows.length > 0) {
-    worksheet.addTable({
-      name: 'StudentRegistrationsTable',
-      ref: 'A1',
-      headerRow: true,
-      totalsRow: false,
-      style: {
-        theme: 'TableStyleMedium7',
-        showRowStripes: true,
-      },
-      columns: EXCEL_COLUMNS.map((header) => ({
-        name: header,
-        filterButton: true,
-      })),
-      rows,
-    });
-  } else {
-    worksheet.addRow(EXCEL_COLUMNS);
-  }
+  const headerRow = EXCEL_COLUMNS.map((header, colIdx) => ({
+    value: header,
+    type: String,
+    fontWeight: 'bold',
+    fontSize: 11,
+    textColor: '#F0FDF4',
+    backgroundColor: '#064E3B',
+    borderColor: '#10B981',
+    borderStyle: 'thin',
+    bottomBorderStyle: 'medium',
+    height: 28,
+    align: colIdx === 0 || colIdx === 4 ? 'center' : 'left',
+    alignVertical: 'center',
+  }));
 
-  // Style header row prominently with Cyber-Emerald palette
-  const headerRow = worksheet.getRow(1);
-  headerRow.height = 28;
-  headerRow.eachCell((cell) => {
-    cell.font = {
-      name: 'Calibri',
-      size: 11,
-      bold: true,
-      color: { argb: 'FFF0FDF4' },
-    };
-    cell.fill = {
-      type: 'pattern',
-      pattern: 'solid',
-      fgColor: { argb: 'FF064E3B' },
-    };
-    cell.alignment = {
-      vertical: 'middle',
-      horizontal: cell.col === 1 || cell.col === 5 ? 'center' : 'left',
-    };
-    cell.border = {
-      top: { style: 'thin', color: { argb: 'FF10B981' } },
-      bottom: { style: 'medium', color: { argb: 'FF10B981' } },
-      left: { style: 'thin', color: { argb: 'FF065F46' } },
-      right: { style: 'thin', color: { argb: 'FF065F46' } },
-    };
+  const dataRows = rawRows.map((rowVals, rowIdx) => {
+    const isAlt = rowIdx % 2 === 1;
+    const bg = isAlt ? '#ECFDF5' : '#FFFFFF';
+    return rowVals.map((val, colIdx) => ({
+      value: val,
+      type: colIdx === 0 ? Number : String,
+      fontSize: 10.5,
+      textColor: '#0F172A',
+      backgroundColor: bg,
+      borderColor: '#D1FAE5',
+      borderStyle: 'thin',
+      height: 22,
+      align: colIdx === 0 || colIdx === 4 ? 'center' : 'left',
+      alignVertical: 'center',
+    }));
   });
 
-  // Style data rows for clean readability
-  for (let rowIdx = 2; rowIdx <= rows.length + 1; rowIdx += 1) {
-    const row = worksheet.getRow(rowIdx);
-    row.height = 22;
-    const isEven = rowIdx % 2 === 0;
-    row.eachCell((cell) => {
-      cell.font = {
-        name: 'Calibri',
-        size: 10.5,
-        color: { argb: 'FF0F172A' },
-      };
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: isEven ? 'FFFFFFFF' : 'FFECFDF5' },
-      };
-      cell.alignment = {
-        vertical: 'middle',
-        horizontal: cell.col === 1 || cell.col === 5 ? 'center' : 'left',
-      };
-      cell.border = {
-        top: { style: 'thin', color: { argb: 'FFD1FAE5' } },
-        bottom: { style: 'thin', color: { argb: 'FFD1FAE5' } },
-        left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-        right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-      };
-    });
-  }
-
-  // Compute readable column widths
   const minWidths = [8, 24, 15, 26, 11, 14, 22, 23];
-  EXCEL_COLUMNS.forEach((header, idx) => {
+  const columns = EXCEL_COLUMNS.map((header, idx) => {
     let maxLen = header.length + 4;
-    for (const r of rows) {
+    for (const r of rawRows) {
       const valLen = String(r[idx] ?? '').length;
       if (valLen + 4 > maxLen) {
         maxLen = valLen + 4;
       }
     }
-    worksheet.getColumn(idx + 1).width = Math.min(50, Math.max(minWidths[idx] || 14, maxLen));
+    return { width: Math.min(50, Math.max(minWidths[idx] || 14, maxLen)) };
   });
 
-  return workbook;
+  return {
+    sheetData: [headerRow, ...dataRows],
+    sheetOptions: {
+      sheet: EXCEL_WORKSHEET_NAME,
+      columns,
+      stickyRowsCount: 1,
+    },
+    globalOptions: {
+      fontFamily: 'Calibri',
+      fontSize: 10.5,
+    },
+    recordCount: students.length,
+  };
 }
 
-async function uploadWorkbookToBlobIfConfigured(workbook) {
+async function generateWorkbookBuffer(students) {
+  const { sheetData, sheetOptions, globalOptions } = buildWorkbookSpec(students);
+  return writeXlsxFile(sheetData, sheetOptions, globalOptions).toBuffer();
+}
+
+async function uploadWorkbookToBlobIfConfigured(buffer) {
   if (!config.blobToken) return null;
   try {
-    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
     const res = await fetch('https://blob.vercel-storage.com/1.xlsx', {
       method: 'PUT',
       headers: {
@@ -172,17 +133,17 @@ async function uploadWorkbookToBlobIfConfigured(workbook) {
 
 async function writeWorkbookSafely(targetPath = config.excelExportPath) {
   const students = await getAllStudentsForExport();
-  const workbook = await buildWorkbook(students);
+  const buffer = await generateWorkbookBuffer(students);
   const dir = path.dirname(targetPath);
   fs.mkdirSync(dir, { recursive: true });
 
   const tempPath = path.join(dir, `.1.${process.pid}.${Date.now()}.tmp.xlsx`);
   try {
-    await workbook.xlsx.writeFile(tempPath);
+    fs.writeFileSync(tempPath, buffer);
     if (fs.existsSync(targetPath)) {
       try {
         fs.renameSync(tempPath, targetPath);
-      } catch (renameErr) {
+      } catch (_) {
         fs.copyFileSync(tempPath, targetPath);
         fs.unlinkSync(tempPath);
       }
@@ -190,7 +151,7 @@ async function writeWorkbookSafely(targetPath = config.excelExportPath) {
       fs.renameSync(tempPath, targetPath);
     }
 
-    const blobUrl = await uploadWorkbookToBlobIfConfigured(workbook);
+    const blobUrl = await uploadWorkbookToBlobIfConfigured(buffer);
 
     syncState = {
       lastSyncedAt: new Date().toISOString(),
@@ -249,8 +210,7 @@ function syncExcelWorkbook() {
 
 async function getWorkbookBuffer() {
   const students = await getAllStudentsForExport();
-  const workbook = await buildWorkbook(students);
-  return workbook.xlsx.writeBuffer();
+  return generateWorkbookBuffer(students);
 }
 
 function getExcelSyncStatus() {
