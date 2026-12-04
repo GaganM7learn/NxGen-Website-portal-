@@ -5,7 +5,7 @@
   "type": "commonjs",
   "main": "server.js",
   "scripts": {
-    "dev": "node --watch --watch-path=config --watch-path=controllers --watch-path=middleware --watch-path=routes --watch-path=services server.js",
+    "dev": "node server.js",
     "start": "node server.js",
     "hash-password": "node scripts/hashPassword.js"
   },
