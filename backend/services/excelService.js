@@ -13,6 +13,9 @@ let syncState = {
   lastError: null,
   recordCount: 0,
   filePath: config.excelExportPath,
+  storageMode: config.storageMode,
+  ephemeralStorage: config.isEphemeralServerless,
+  blobUrl: null,
 };
 
 function formatRegistrationDate(isoString) {
@@ -47,6 +50,7 @@ async function buildWorkbook(students) {
     student.email || '',
     student.section,
     student.branch,
+    student.accepted_by || '',
     formatRegistrationDate(student.registered_at),
   ]);
 
@@ -127,7 +131,7 @@ async function buildWorkbook(students) {
   }
 
   // Compute readable column widths
-  const minWidths = [8, 26, 16, 28, 12, 15, 24];
+  const minWidths = [8, 24, 15, 26, 11, 14, 22, 23];
   EXCEL_COLUMNS.forEach((header, idx) => {
     let maxLen = header.length + 4;
     for (const r of rows) {
@@ -136,14 +140,38 @@ async function buildWorkbook(students) {
         maxLen = valLen + 4;
       }
     }
-    worksheet.getColumn(idx + 1).width = Math.min(50, Math.max(minWidths[idx], maxLen));
+    worksheet.getColumn(idx + 1).width = Math.min(50, Math.max(minWidths[idx] || 14, maxLen));
   });
 
   return workbook;
 }
 
+async function uploadWorkbookToBlobIfConfigured(workbook) {
+  if (!config.blobToken) return null;
+  try {
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const res = await fetch('https://blob.vercel-storage.com/1.xlsx', {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${config.blobToken}`,
+        'x-content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'x-add-random-suffix': '0',
+        'x-allow-overwrite': '1',
+      },
+      body: buffer,
+    });
+    if (res.ok) {
+      const json = await res.json();
+      return json?.url || null;
+    }
+  } catch (err) {
+    console.warn('[VercelBlob] Optional 1.xlsx upload skipped:', err.message);
+  }
+  return null;
+}
+
 async function writeWorkbookSafely(targetPath = config.excelExportPath) {
-  const students = getAllStudentsForExport();
+  const students = await getAllStudentsForExport();
   const workbook = await buildWorkbook(students);
   const dir = path.dirname(targetPath);
   fs.mkdirSync(dir, { recursive: true });
@@ -155,7 +183,6 @@ async function writeWorkbookSafely(targetPath = config.excelExportPath) {
       try {
         fs.renameSync(tempPath, targetPath);
       } catch (renameErr) {
-        // Fallback if file permissions or cross-device rename prevents atomic replace
         fs.copyFileSync(tempPath, targetPath);
         fs.unlinkSync(tempPath);
       }
@@ -163,12 +190,17 @@ async function writeWorkbookSafely(targetPath = config.excelExportPath) {
       fs.renameSync(tempPath, targetPath);
     }
 
+    const blobUrl = await uploadWorkbookToBlobIfConfigured(workbook);
+
     syncState = {
       lastSyncedAt: new Date().toISOString(),
       pendingSync: false,
       lastError: null,
       recordCount: students.length,
       filePath: targetPath,
+      storageMode: config.storageMode,
+      ephemeralStorage: config.isEphemeralServerless,
+      blobUrl: blobUrl || syncState.blobUrl,
     };
     return syncState;
   } catch (err) {
@@ -182,11 +214,14 @@ async function writeWorkbookSafely(targetPath = config.excelExportPath) {
     syncState = {
       ...syncState,
       pendingSync: true,
-      lastError: err.code === 'EBUSY' || err.code === 'EPERM'
-        ? 'Excel workbook is temporarily locked (e.g. open in another program). Database record is safe and sync will retry automatically.'
-        : err.message,
+      lastError:
+        err.code === 'EBUSY' || err.code === 'EPERM'
+          ? 'Excel workbook is temporarily locked (e.g. open in another program). Database record is safe and sync will retry automatically.'
+          : err.message,
       recordCount: students.length,
       filePath: targetPath,
+      storageMode: config.storageMode,
+      ephemeralStorage: config.isEphemeralServerless,
     };
     throw err;
   }
@@ -213,7 +248,7 @@ function syncExcelWorkbook() {
 }
 
 async function getWorkbookBuffer() {
-  const students = getAllStudentsForExport();
+  const students = await getAllStudentsForExport();
   const workbook = await buildWorkbook(students);
   return workbook.xlsx.writeBuffer();
 }
@@ -221,7 +256,8 @@ async function getWorkbookBuffer() {
 function getExcelSyncStatus() {
   return {
     ...syncState,
-    ephemeralStorage: config.isVercel,
+    storageMode: config.storageMode,
+    ephemeralStorage: config.isEphemeralServerless,
   };
 }
 

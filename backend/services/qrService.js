@@ -49,8 +49,8 @@ function validatePublicUrl(rawUrl) {
   };
 }
 
-function getActivePublicUrl() {
-  const stored = getSetting('public_user_url', config.publicUserUrl);
+async function getActivePublicUrl() {
+  const stored = await getSetting('public_user_url', config.publicUserUrl);
   try {
     return validatePublicUrl(stored);
   } catch (_) {
@@ -58,16 +58,16 @@ function getActivePublicUrl() {
   }
 }
 
-function updateActivePublicUrl(newUrl) {
+async function updateActivePublicUrl(newUrl) {
   const validated = validatePublicUrl(newUrl);
-  setSetting('public_user_url', validated.url);
+  await setSetting('public_user_url', validated.url);
   return validated;
 }
 
 async function generateQrPayload(customUrl = null) {
   const { url, isLocalhost } = customUrl
-    ? updateActivePublicUrl(customUrl)
-    : getActivePublicUrl();
+    ? await updateActivePublicUrl(customUrl)
+    : await getActivePublicUrl();
 
   const cached = portalQrCache.get(url);
   if (cached) {
@@ -105,7 +105,7 @@ async function generateQrPayload(customUrl = null) {
 }
 
 async function generateQrPngBuffer(targetUrl = null) {
-  const { url } = targetUrl ? validatePublicUrl(targetUrl) : getActivePublicUrl();
+  const { url } = targetUrl ? validatePublicUrl(targetUrl) : await getActivePublicUrl();
   const cached = portalPngCache.get(url);
   if (cached) {
     return { url, buffer: cached };

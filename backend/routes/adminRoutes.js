@@ -20,14 +20,23 @@ const {
 
 const router = express.Router();
 
+// Rate limit per IP + host email so 30 hosts on shared Wi-Fi never lock each other out
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 5,
+  max: 8,
   skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: { ip: false },
+  keyGenerator: (req) => {
+    const email =
+      typeof req.body?.email === 'string'
+        ? req.body.email.trim().toLowerCase()
+        : 'unknown';
+    return `${req.ip}:${email}`;
+  },
   message: {
-    error: 'Too many failed login attempts. Please try again in 15 minutes.',
+    error: 'Too many failed login attempts for this account. Please try again in 15 minutes.',
   },
 });
 

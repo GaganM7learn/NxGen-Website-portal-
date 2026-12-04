@@ -387,7 +387,7 @@ export default function StudentQRScanner({ pendingCount = 0, onStudentAccepted }
               {scannedPass.alreadyRegistered
                 ? 'Roll Number Already Registered'
                 : scannedPass.status === 'accepted'
-                ? 'Already Accepted'
+                ? `Already Accepted${scannedPass.acceptedBy ? ` by ${scannedPass.acceptedBy}` : ''}`
                 : scannedPass.isExpired
                 ? 'Pass Expired'
                 : scannedPass.status === 'pending'

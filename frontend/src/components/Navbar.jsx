@@ -24,7 +24,7 @@ export default function Navbar({
   if (variant === 'user') {
     return (
       <header className="no-print relative z-10 w-full border-b border-[#10b981]/15 bg-[#0d1117]/70 backdrop-blur-md">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-5xl items-center justify-between py-3 pl-4 pr-14 sm:pl-6 sm:pr-16">
           <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#10b981]/35 bg-[#10b981]/10 text-[#10b981] shadow-[0_0_16px_rgba(16,185,129,0.2)]">
               <Cpu className="h-4 w-4" />
@@ -33,7 +33,7 @@ export default function Navbar({
               NXGEN
             </span>
           </div>
-          <div className="flex items-center gap-2 rounded-full border border-[#10b981]/20 bg-[#111820]/90 px-3 py-1 text-xs text-[#94a3b8]">
+          <div className="flex items-center gap-2 rounded-full border border-[#10b981]/20 bg-[#111820]/90 px-3 py-1 text-[11px] text-[#94a3b8] sm:text-xs">
             <span className="h-2 w-2 rounded-full bg-[#10b981] shadow-[0_0_8px_#10b981]" />
             <span>Registration Active</span>
           </div>

@@ -1,16 +1,24 @@
 const { createApp } = require('../backend/server');
+const { initDatabase } = require('../backend/database/database');
 const { syncExcelWorkbook } = require('../backend/services/excelService');
 
 let cachedApp = null;
-let initialSyncPromise = null;
+let readyPromise = null;
 
 module.exports = async (req, res) => {
   if (!cachedApp) {
     cachedApp = createApp();
-    initialSyncPromise = syncExcelWorkbook().catch((err) => {
-      console.warn('[Vercel] Initial Excel sync warning:', err.message);
-    });
+    readyPromise = initDatabase()
+      .then(() =>
+        syncExcelWorkbook().catch((err) => {
+          console.warn('[Vercel] Initial Excel sync warning:', err.message);
+        })
+      )
+      .catch((err) => {
+        readyPromise = null;
+        throw err;
+      });
   }
-  await initialSyncPromise;
+  await readyPromise;
   return cachedApp(req, res);
 };

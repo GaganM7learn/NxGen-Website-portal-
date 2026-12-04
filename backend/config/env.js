@@ -8,6 +8,14 @@ dotenv.config({ path: path.join(ROOT_DIR, '.env') });
 const isVercel =
   process.env.VERCEL === '1' || Boolean(process.env.VERCEL_URL);
 
+const postgresUrl = (
+  process.env.POSTGRES_URL ||
+  process.env.DATABASE_URL ||
+  ''
+).trim();
+
+const blobToken = (process.env.BLOB_READ_WRITE_TOKEN || '').trim();
+
 function resolveProjectPath(inputPath, fallbackRelative, vercelFallback) {
   if (isVercel && !inputPath) {
     return vercelFallback;
@@ -37,6 +45,17 @@ function parseOrigins(raw) {
   return Array.from(new Set(origins));
 }
 
+function parseHostsJson(raw) {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    console.warn('[Auth] Invalid HOSTS_JSON format in environment:', err.message);
+    return [];
+  }
+}
+
 const sessionSecret =
   (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()) ||
   crypto.randomBytes(32).toString('hex');
@@ -50,12 +69,17 @@ const vercelPublicUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL
 const config = {
   rootDir: ROOT_DIR,
   isVercel,
+  postgresUrl,
+  blobToken,
+  storageMode: postgresUrl ? 'postgres' : 'sqlite',
+  isEphemeralServerless: Boolean(isVercel && !postgresUrl),
   port: Number.parseInt(process.env.PORT || '5000', 10),
   nodeEnv: process.env.NODE_ENV || 'development',
   isProduction: process.env.NODE_ENV === 'production' || isVercel,
   adminEmail: (process.env.ADMIN_EMAIL || '').trim().toLowerCase(),
   adminPassword: process.env.ADMIN_PASSWORD || '',
   adminPasswordHash: (process.env.ADMIN_PASSWORD_HASH || '').trim(),
+  customHosts: parseHostsJson(process.env.HOSTS_JSON),
   sessionSecret,
   sessionTtlMs:
     Math.max(1, Number.parseInt(process.env.SESSION_TTL_HOURS || '12', 10)) *

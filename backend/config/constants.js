@@ -29,6 +29,7 @@ const EXCEL_COLUMNS = [
   'Email',
   'Section',
   'Branch',
+  'Accepted By',
   'Registration Date',
 ];
 

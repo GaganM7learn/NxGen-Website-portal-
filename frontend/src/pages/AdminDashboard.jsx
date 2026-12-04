@@ -321,8 +321,11 @@ export default function AdminDashboard({ admin, onSessionInvalid, onLogoutSucces
                 <>
                   <FileCheck2 className="h-4 w-4 shrink-0 text-[#10b981]" />
                   <span>
-                    <strong className="font-mono-code text-[#f0fdf4]">exports/1.xlsx</strong> synced
-                    ({excelSync.recordCount} records)
+                    {excelSync.storageMode === 'postgres'
+                      ? 'Online Unified Storage • '
+                      : ''}
+                    <strong className="font-mono-code text-[#f0fdf4]">1.xlsx</strong> synced (
+                    {excelSync.recordCount} records)
                   </span>
                 </>
               )}
@@ -330,12 +333,12 @@ export default function AdminDashboard({ admin, onSessionInvalid, onLogoutSucces
           )}
         </div>
 
-        {/* Ephemeral serverless notice when deployed directly to Vercel Functions */}
+        {/* Ephemeral serverless notice when deployed on Vercel without a shared online Postgres DB */}
         {excelSync?.ephemeralStorage && (
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-400/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <span>
-              Running on Vercel serverless temporary storage (<code className="font-mono-code">/tmp</code>). Download <code className="font-mono-code">1.xlsx</code> regularly or deploy the <code className="font-mono-code">backend/</code> folder to Render/Railway with a persistent disk and set <code className="font-mono-code">VITE_API_BASE_URL</code> in Vercel for permanent database storage.
+              Vercel is currently using temporary per-instance <code className="font-mono-code">/tmp</code> storage. To save all 30 hosts&apos; scans online into one shared persistent database and unified <code className="font-mono-code">1.xlsx</code> file, connect a Postgres database in <strong>Vercel Dashboard → Storage → Neon Postgres</strong> (which sets <code className="font-mono-code">POSTGRES_URL</code> / <code className="font-mono-code">DATABASE_URL</code> automatically) and redeploy.
             </span>
           </div>
         )}

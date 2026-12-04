@@ -72,7 +72,7 @@ async function registerStudent(req, res) {
 
     const { fullName, rollNumber, email, section, branch } = validation.data;
 
-    const pending = createPendingRegistration({
+    const pending = await createPendingRegistration({
       fullName,
       rollNumber,
       email,
@@ -108,18 +108,23 @@ async function registerStudent(req, res) {
   }
 }
 
-function getPassStatus(req, res) {
-  const { passToken } = req.params;
-  if (!passToken || !/^[a-f0-9]{48}$/i.test(passToken)) {
-    return res.status(400).json({ error: 'Invalid registration pass token.' });
-  }
+async function getPassStatus(req, res) {
+  try {
+    const { passToken } = req.params;
+    if (!passToken || !/^[a-f0-9]{48}$/i.test(passToken)) {
+      return res.status(400).json({ error: 'Invalid registration pass token.' });
+    }
 
-  const statusInfo = getPendingRegistrationStatus(passToken);
-  if (!statusInfo) {
-    return res.status(404).json({ error: 'Registration pass not found.' });
-  }
+    const statusInfo = await getPendingRegistrationStatus(passToken);
+    if (!statusInfo) {
+      return res.status(404).json({ error: 'Registration pass not found.' });
+    }
 
-  return res.status(200).json(statusInfo);
+    return res.status(200).json(statusInfo);
+  } catch (err) {
+    console.error('[PassStatus] Error:', err);
+    return res.status(500).json({ error: 'Unable to check pass status right now.' });
+  }
 }
 
 module.exports = {

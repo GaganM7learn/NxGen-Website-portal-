@@ -16,7 +16,9 @@ const registrationRoutes = require('./routes/registrationRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 
 function createApp() {
-  initDatabase();
+  initDatabase().catch((err) => {
+    console.error('[Database] Background init error:', err);
+  });
 
   const app = express();
   app.set('trust proxy', 1);
@@ -101,6 +103,7 @@ function createApp() {
 }
 
 async function startServer() {
+  await initDatabase();
   const app = createApp();
 
   // Ensure exports/1.xlsx exists and reflects database on boot

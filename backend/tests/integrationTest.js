@@ -18,6 +18,7 @@ process.env.EXCEL_EXPORT_PATH = testExcelPath;
 process.env.PORT = '0';
 
 const { createApp } = require('../server');
+const { initDatabase, closeDatabase } = require('../database/database');
 const { syncExcelWorkbook } = require('../services/excelService');
 const {
   VALID_SECTIONS,
@@ -63,6 +64,7 @@ class CookieJar {
 }
 
 async function runTests() {
+  await initDatabase();
   const app = createApp();
   await syncExcelWorkbook();
 
@@ -380,7 +382,8 @@ async function runTests() {
     assert.strictEqual(regenBody.url, 'https://portal.nexgen-campus.org/register');
     assert.strictEqual(regenBody.isLocalhost, false);
 
-    console.log('11. Testing logout destroys session & rate limiting (429 after 5 failed attempts)...');
+    console.log('11. Testing all 30 host accounts, simultaneous multi-host QR race safety, & per-account rate limit...');
+    // Log out primary admin first
     const logoutRes = await apiFetch('/api/admin/logout', {
       method: 'POST',
       headers: { 'X-CSRF-Token': postLoginCsrf },
@@ -390,7 +393,108 @@ async function runTests() {
     const afterLogoutMe = await apiFetch('/api/admin/me');
     assert.strictEqual(afterLogoutMe.status, 401);
 
-    for (let i = 0; i < 4; i += 1) {
+    // Helper for independent host cookie sessions
+    async function loginAsHost(email, password) {
+      const hJar = new CookieJar();
+      const cRes = await fetch(`${baseUrl}/api/csrf-token`);
+      hJar.capture(cRes);
+      const { csrfToken: cTok } = await cRes.json();
+      const lRes = await fetch(`${baseUrl}/api/admin/login`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: hJar.header(),
+          'X-CSRF-Token': cTok,
+        },
+        body: JSON.stringify({ email, password }),
+      });
+      hJar.capture(lRes);
+      assert.strictEqual(lRes.status, 200, `Expected 200 login for ${email}`);
+      const lJson = await lRes.json();
+      return { jar: hJar, csrf: lJson.csrfToken, email };
+    }
+
+    // Verify all 30 unique host accounts authenticate cleanly
+    const hostSessions = [];
+    for (let i = 1; i <= 30; i += 1) {
+      const num = String(i).padStart(2, '0');
+      const session = await loginAsHost(`host${i}@nxgen.edu`, `NxgenHost${num}@2026`);
+      hostSessions.push(session);
+    }
+
+    // Race test: Host 1 and Host 2 scan & accept the exact same student QR pass simultaneously
+    const raceSubmit = await apiFetch('/api/registrations', {
+      method: 'POST',
+      json: {
+        fullName: 'Race Test Student',
+        rollNumber: '53',
+        email: 'race@example.com',
+        section: 'A',
+        branch: 'CSE',
+      },
+    });
+    assert.strictEqual(raceSubmit.status, 201);
+    const racePass = await raceSubmit.json();
+
+    const [r1, r2] = await Promise.all(
+      [hostSessions[0], hostSessions[1]].map((hs) =>
+        fetch(`${baseUrl}/api/admin/scan/accept`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: hs.jar.header(),
+            'X-CSRF-Token': hs.csrf,
+          },
+          body: JSON.stringify({ passToken: racePass.passToken }),
+        })
+      )
+    );
+    const raceStatuses = [r1.status, r2.status].sort((a, b) => a - b);
+    assert.deepStrictEqual(raceStatuses, [201, 409], 'Only one host may accept the same QR pass');
+
+    // Concurrent multi-host accept: All 30 hosts simultaneously accept 30 distinct student QR passes into one unified 1.xlsx
+    const thirtyPasses = await Promise.all(
+      hostSessions.map((_, idx) =>
+        fetch(`${baseUrl}/api/registrations`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: `MultiHost Student ${idx + 1}`,
+            rollNumber: `MH-${idx + 1}`,
+            email: `mh${idx + 1}@nxgen.edu`,
+            section: 'A',
+            branch: 'CSE',
+          }),
+        }).then((r) => r.json())
+      )
+    );
+
+    const acceptAll = await Promise.all(
+      hostSessions.map((hs, idx) =>
+        fetch(`${baseUrl}/api/admin/scan/accept`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: hs.jar.header(),
+            'X-CSRF-Token': hs.csrf,
+          },
+          body: JSON.stringify({ passToken: thirtyPasses[idx].passToken }),
+        })
+      )
+    );
+    for (const res of acceptAll) {
+      assert.strictEqual(res.status, 201);
+    }
+
+    await syncExcelWorkbook();
+    const unifiedWb = new ExcelJS.Workbook();
+    await unifiedWb.xlsx.readFile(testExcelPath);
+    const unifiedWs = unifiedWb.getWorksheet(EXCEL_WORKSHEET_NAME);
+    // 1 header + 5 earlier + 1 race winner + 30 multi-host = 37 rows
+    assert.strictEqual(unifiedWs.actualRowCount, 37);
+
+    // Rate limiting keyed per IP+email (8 failed attempts for admin@nexgen.edu -> 429, while host30 can still log in!)
+    for (let i = 0; i < 7; i += 1) {
       const attempt = await apiFetch('/api/admin/login', {
         method: 'POST',
         headers: { 'X-CSRF-Token': jar.get('nx_csrf') },
@@ -405,15 +509,13 @@ async function runTests() {
     });
     assert.strictEqual(rateLimited.status, 429);
 
+    // Host 30 on same IP is NOT blocked by admin@nexgen.edu's failed attempts
+    await loginAsHost('host30@nxgen.edu', 'NxgenHost30@2026');
+
     console.log('ALL BACKEND INTEGRATION TESTS PASSED!');
   } finally {
     await new Promise((resolve) => server.close(resolve));
-    try {
-      const { getDb } = require('../database/database');
-      getDb().close();
-    } catch (_) {
-      // ignore
-    }
+    await closeDatabase();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }

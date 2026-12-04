@@ -229,16 +229,20 @@ Because SQLite (`students.db`) and `exports/1.xlsx` need persistent disk storage
    - Add Environment Variable: `VITE_API_BASE_URL=https://your-backend.onrender.com`.
    - Click **Deploy**.
 
-### Option B: Quick All-in-One Vercel Deployment (`vercel.json` + `api/index.js`)
-A root `vercel.json` and serverless entry `api/index.js` are also included so importing the repository directly into Vercel works immediately:
+### Option B: Quick All-in-One Vercel Deployment (`vercel.json` + `api/index.js`) + Online Shared File
+A root `vercel.json` and serverless entry `api/index.js` are included so importing the repository directly into Vercel works immediately:
 1. Import the repository into **Vercel** with **Root Directory** left **empty** (`.`, project root — do **not** set it to `backend`) and **Node.js Version** set to `22.x`.
 2. Leave **Build Command**, **Output Directory**, and **Install Command** overrides blank (Vercel automatically uses `vercel.json`).
-3. Add Environment Variables in Vercel Project Settings:
+3. **Connect Online Shared Storage (Required for 30 hosts saving into ONE online file):**
+   - In your Vercel project, go to **Storage → Create Database → Neon (Postgres)** (it automatically injects `POSTGRES_URL` / `DATABASE_URL`).
+   - Optionally also create **Vercel Blob** (`BLOB_READ_WRITE_TOKEN`) to mirror `1.xlsx` directly to Blob storage on every acceptance.
+4. Add Environment Variables in Vercel Project Settings:
    - `ADMIN_EMAIL`
    - `ADMIN_PASSWORD` (or `ADMIN_PASSWORD_HASH`)
    - `SESSION_SECRET`
    - `PUBLIC_USER_URL=https://your-vercel-app.vercel.app`
-4. Deploy. *(Note: Vercel Serverless functions use ephemeral `/tmp` storage that resets on cold starts/redeploys—use Option A when you need permanent SQLite & `1.xlsx` persistence.)*
+   - *(Optional)* `HOSTS_JSON` to customize the 30 host logins (`host1@nxgen.edu` .. `host30@nxgen.edu` work automatically using their hashed server defaults).
+5. Deploy. All 30 hosts can click the top-right **★**, sign in, scan QR codes simultaneously, and download the single unified **1.xlsx** workbook.
 
 ---
 

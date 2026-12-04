@@ -96,6 +96,7 @@ function AppRoutes() {
         path="/"
         element={
           <UserWebsite
+            isHostAuthenticated={Boolean(admin && !loggingOut)}
             onAdminAuthenticated={(data) => {
               setLoggingOut(false);
               setAdmin(data);

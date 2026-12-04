@@ -71,21 +71,25 @@ function verifySignedCsrfValue(token) {
   return crypto.timingSafeEqual(sigBuf, expBuf);
 }
 
-function requireAdminAuth(req, res, next) {
-  const rawToken = req.cookies?.[SESSION_COOKIE_NAME];
-  const session = findValidSession(rawToken);
-  if (!session) {
-    return res.status(401).json({
-      error: 'Authentication required. Please log in to access the admin portal.',
-    });
-  }
+async function requireAdminAuth(req, res, next) {
+  try {
+    const rawToken = req.cookies?.[SESSION_COOKIE_NAME];
+    const session = await findValidSession(rawToken);
+    if (!session) {
+      return res.status(401).json({
+        error: 'Authentication required. Please log in to access the admin portal.',
+      });
+    }
 
-  req.admin = {
-    id: session.admin_id,
-    email: session.email,
-    sessionRawToken: rawToken,
-  };
-  return next();
+    req.admin = {
+      id: session.admin_id,
+      email: session.email,
+      sessionRawToken: rawToken,
+    };
+    return next();
+  } catch (err) {
+    return next(err);
+  }
 }
 
 module.exports = {

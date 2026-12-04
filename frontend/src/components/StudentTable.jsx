@@ -29,6 +29,7 @@ const COLUMNS = [
   { key: 'email', label: 'Email', align: 'text-left' },
   { key: 'section', label: 'Section', align: 'text-center' },
   { key: 'branch', label: 'Branch', align: 'text-left' },
+  { key: 'accepted_by', label: 'Accepted By', align: 'text-left' },
   { key: 'registered_at', label: 'Registration Date', align: 'text-left' },
 ];
 
@@ -84,7 +85,7 @@ export default function StudentTable({
             <input
               type="search"
               aria-label="Search by name, roll number, or email"
-              placeholder="Search name, roll no, or email..."
+              placeholder="Search name, roll, email, or host..."
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
               className="min-h-[44px] w-full rounded-xl border border-[#10b981]/25 bg-[#111820] py-2.5 pl-10 pr-3.5 text-base text-[#f0fdf4] placeholder-[#94a3b8]/60 outline-none transition focus:border-[#10b981] focus:ring-2 focus:ring-[#10b981]/20 sm:text-sm"
@@ -179,6 +180,11 @@ export default function StudentTable({
                   <span className="rounded-md border border-[#10b981]/20 bg-[#161f29] px-2.5 py-1 text-[#a3e635]">
                     {student.branch}
                   </span>
+                  {student.accepted_by && (
+                    <span className="rounded-md border border-[#10b981]/15 bg-[#0d1117] px-2 py-1 text-[11px] text-[#94a3b8]">
+                      {student.accepted_by}
+                    </span>
+                  )}
                   <span className="ml-auto text-[11px] text-[#94a3b8]">
                     {formatDisplayDate(student.registered_at)}
                   </span>
@@ -235,6 +241,9 @@ export default function StudentTable({
                       <span className="inline-flex items-center rounded-md border border-[#10b981]/25 bg-[#10b981]/10 px-2.5 py-0.5 text-xs font-semibold text-[#6ee7b7]">
                         {student.branch}
                       </span>
+                    </td>
+                    <td className="max-w-[180px] truncate px-4 py-3.5 text-xs text-[#94a3b8]">
+                      {student.accepted_by || '—'}
                     </td>
                     <td className="px-4 py-3.5 text-xs text-[#94a3b8]">
                       {formatDisplayDate(student.registered_at)}

@@ -5,9 +5,17 @@ import Navbar from '../components/Navbar';
 import RegistrationForm from '../components/RegistrationForm';
 import AdminLogin from '../components/AdminLogin';
 
-export default function UserWebsite({ onAdminAuthenticated }) {
+export default function UserWebsite({ isHostAuthenticated = false, onAdminAuthenticated }) {
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const navigate = useNavigate();
+
+  function handleStarClick() {
+    if (isHostAuthenticated) {
+      navigate('/admin');
+      return;
+    }
+    setAdminModalOpen(true);
+  }
 
   function handleAdminSuccess(adminData) {
     setAdminModalOpen(false);
@@ -26,6 +34,16 @@ export default function UserWebsite({ onAdminAuthenticated }) {
         aria-hidden="true"
         className="pointer-events-none fixed inset-x-0 top-0 z-0 mx-auto h-[380px] max-w-3xl rounded-full bg-[radial-gradient(ellipse_at_center,rgba(16,185,129,0.16)_0%,rgba(16,185,129,0.03)_50%,transparent_75%)] blur-2xl"
       />
+
+      {/* Discreet top-right corner host/admin star button */}
+      <button
+        type="button"
+        onClick={handleStarClick}
+        aria-label="Admin login"
+        className="no-print fixed right-2.5 top-2.5 z-40 flex h-9 w-9 items-center justify-center rounded-full text-sm text-[#10b981]/45 transition duration-300 hover:bg-[#10b981]/10 hover:text-[#10b981] hover:drop-shadow-[0_0_8px_rgba(16,185,129,0.6)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#10b981] sm:right-3 sm:top-3"
+      >
+        ★
+      </button>
 
       <Navbar variant="user" />
 
@@ -48,16 +66,6 @@ export default function UserWebsite({ onAdminAuthenticated }) {
       <footer className="relative z-10 px-4 py-4 text-center text-[11px] text-[#94a3b8]/75 sm:py-5 sm:text-xs">
         <span>Nxgen Campus Identity &bull; Encrypted Registration Gateway</span>
       </footer>
-
-      {/* Discreet bottom-right admin entry star with comfortable touch target */}
-      <button
-        type="button"
-        onClick={() => setAdminModalOpen(true)}
-        aria-label="Admin login"
-        className="fixed bottom-3 right-3 z-20 flex h-9 w-9 items-center justify-center rounded-full text-sm text-[#10b981]/30 transition duration-300 hover:text-[#10b981]/85 hover:drop-shadow-[0_0_8px_rgba(16,185,129,0.55)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#10b981] sm:bottom-4 sm:right-4"
-      >
-        ★
-      </button>
 
       <AdminLogin
         isOpen={adminModalOpen}

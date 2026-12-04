@@ -7,7 +7,6 @@ const {
   queryStudents,
   purgeExpiredSessions,
   findPendingRegistrationByToken,
-  findStudentByRollNumber,
   acceptPendingRegistration,
   rejectPendingRegistration,
   getPendingCount,
@@ -45,7 +44,7 @@ async function loginAdmin(req, res) {
       });
     }
 
-    const admin = findAdminByEmail(email);
+    const admin = await findAdminByEmail(email);
     const hashToCompare = admin ? admin.password_hash : DUMMY_BCRYPT_HASH;
     const isPasswordValid = await bcrypt.compare(password, hashToCompare);
 
@@ -55,8 +54,8 @@ async function loginAdmin(req, res) {
       });
     }
 
-    purgeExpiredSessions();
-    const session = createSession({
+    await purgeExpiredSessions();
+    const session = await createSession({
       adminId: admin.id,
       email: admin.email,
       ipAddress: req.ip,
@@ -79,10 +78,10 @@ async function loginAdmin(req, res) {
   }
 }
 
-function logoutAdmin(req, res) {
+async function logoutAdmin(req, res) {
   try {
     const rawToken = req.cookies?.[SESSION_COOKIE_NAME];
-    deleteSession(rawToken);
+    await deleteSession(rawToken);
     res.clearCookie(SESSION_COOKIE_NAME, getClearSessionCookieOptions(req));
     const csrfToken = rotateCsrfToken(req, res);
     return res.status(200).json({
@@ -105,7 +104,7 @@ function getAdminProfile(req, res) {
   });
 }
 
-function getStudentsAndStats(req, res) {
+async function getStudentsAndStats(req, res) {
   try {
     const {
       search = '',
@@ -117,20 +116,23 @@ function getStudentsAndStats(req, res) {
       limit = '10',
     } = req.query;
 
-    const stats = getDashboardStats();
-    const result = queryStudents({
-      search,
-      branch,
-      section,
-      sortBy,
-      sortOrder,
-      page,
-      limit,
-    });
+    const [stats, result, pendingCount] = await Promise.all([
+      getDashboardStats(),
+      queryStudents({
+        search,
+        branch,
+        section,
+        sortBy,
+        sortOrder,
+        page,
+        limit,
+      }),
+      getPendingCount(),
+    ]);
 
     return res.status(200).json({
       stats,
-      pendingCount: getPendingCount(),
+      pendingCount,
       students: result.students,
       pagination: result.pagination,
       excelSync: getExcelSyncStatus(),
@@ -213,7 +215,7 @@ async function downloadQrCodePng(req, res) {
     res.setHeader('Content-Type', 'image/png');
     res.setHeader(
       'Content-Disposition',
-      'attachment; filename="nexgen-registration-qr.png"'
+      'attachment; filename="nxgen-registration-qr.png"'
     );
     return res.status(200).send(buffer);
   } catch (err) {
@@ -246,11 +248,11 @@ function streamAdminEvents(req, res) {
   });
 }
 
-function verifyScannedStudentQr(req, res) {
+async function verifyScannedStudentQr(req, res) {
   try {
     const rawQr = req.body?.qrData;
     const passToken = parseAndVerifyStudentPassQr(rawQr);
-    const pending = findPendingRegistrationByToken(passToken);
+    const pending = await findPendingRegistrationByToken(passToken);
 
     if (!pending) {
       return res.status(404).json({
@@ -265,6 +267,7 @@ function verifyScannedStudentQr(req, res) {
       status: isExpired ? 'expired' : pending.status,
       isExpired,
       alreadyRegistered: false,
+      acceptedBy: pending.accepted_by || '',
       student: {
         fullName: pending.full_name,
         rollNumber: pending.roll_number,
@@ -288,7 +291,7 @@ async function acceptScannedStudent(req, res) {
       return res.status(400).json({ error: 'Valid student pass token is required.' });
     }
 
-    const created = acceptPendingRegistration(passToken);
+    const created = await acceptPendingRegistration(passToken, req.admin.email);
 
     let excelSync = getExcelSyncStatus();
     try {
@@ -300,6 +303,7 @@ async function acceptScannedStudent(req, res) {
     eventBus.emit('student:registered', {
       serialNumber: created.serial_number,
       branch: created.branch,
+      acceptedBy: created.accepted_by,
       registeredAt: created.registered_at,
     });
 
@@ -316,14 +320,14 @@ async function acceptScannedStudent(req, res) {
   }
 }
 
-function rejectScannedStudent(req, res) {
+async function rejectScannedStudent(req, res) {
   try {
     const passToken = typeof req.body?.passToken === 'string' ? req.body.passToken.trim() : '';
     if (!passToken || !/^[a-f0-9]{48}$/i.test(passToken)) {
       return res.status(400).json({ error: 'Valid student pass token is required.' });
     }
 
-    const result = rejectPendingRegistration(passToken);
+    const result = await rejectPendingRegistration(passToken, req.admin.email);
     return res.status(200).json({
       message: 'Student submission declined.',
       ...result,

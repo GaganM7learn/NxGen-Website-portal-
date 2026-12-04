@@ -111,7 +111,7 @@ export default function AdminLogin({
             type="email"
             required
             autoComplete="username"
-            placeholder="admin@nexgen.edu"
+            placeholder="host1@nxgen.edu"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             className="min-h-[46px] w-full rounded-xl border border-[#10b981]/25 bg-[#111820] px-4 py-3 text-base text-[#f0fdf4] placeholder-[#94a3b8]/50 outline-none transition focus:border-[#10b981] focus:ring-2 focus:ring-[#10b981]/20 sm:text-sm"
